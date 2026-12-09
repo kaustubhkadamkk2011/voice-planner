@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Voice Planner</title>
+  <link rel="icon" href="icon-192.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <meta name="theme-color" content="#4f46e5">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Planner">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <div class="today-date" id="todayDate"></div>
+      <div class="today-sub" id="todaySub"></div>
+    </div>
+
+    <div class="capture">
+      <button id="micBtn" class="mic" title="Speak (press V)" aria-label="Start voice input">
+        <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path fill="currentColor" d="M12 15a3.5 3.5 0 0 0 3.5-3.5v-6a3.5 3.5 0 1 0-7 0v6A3.5 3.5 0 0 0 12 15Zm6-3.5a1 1 0 1 0-2 0 4 4 0 0 1-8 0 1 1 0 1 0-2 0 6 6 0 0 0 5 5.91V20H9a1 1 0 1 0 0 2h6a1 1 0 1 0 0-2h-2v-2.59a6 6 0 0 0 5-5.9Z"/></svg>
+      </button>
+      <div class="capture-box">
+        <input id="textInput" type="text" autocomplete="off" spellcheck="false"
+          placeholder='Speak or type: "Submit report by Monday" · "Interview on Tuesday at 3pm"'>
+        <div class="preview" id="preview"></div>
+      </div>
+      <button id="addBtn" class="btn primary">Add</button>
+    </div>
+
+    <button id="syncChip" class="sync-chip" title="Cloud sync" hidden></button>
+    <button id="settingsBtn" class="icon-btn" title="Settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M19.43 12.98c.04-.32.07-.65.07-.98s-.03-.66-.07-.98l2.11-1.65a.5.5 0 0 0 .12-.64l-2-3.46a.5.5 0 0 0-.61-.22l-2.49 1a7.3 7.3 0 0 0-1.69-.98l-.38-2.65A.49.49 0 0 0 14 2h-4a.49.49 0 0 0-.49.42l-.38 2.65c-.61.25-1.17.58-1.69.98l-2.49-1a.5.5 0 0 0-.61.22l-2 3.46a.49.49 0 0 0 .12.64l2.11 1.65c-.04.32-.07.65-.07.98s.03.66.07.98l-2.11 1.65a.5.5 0 0 0-.12.64l2 3.46c.12.22.39.3.61.22l2.49-1c.52.4 1.08.73 1.69.98l.38 2.65c.03.24.24.42.49.42h4c.25 0 .46-.18.49-.42l.38-2.65c.61-.25 1.17-.58 1.69-.98l2.49 1c.23.09.49 0 .61-.22l2-3.46a.5.5 0 0 0-.12-.64l-2.11-1.65ZM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z"/></svg>
+    </button>
+  </header>
+  <div class="mic-hint" id="micHint" hidden></div>
+
+  <main class="grid">
+    <section class="col left">
+      <div class="panel" id="calendarPanel">
+        <div class="cal-head">
+          <button class="icon-btn sm" id="calPrev" aria-label="Previous month">‹</button>
+          <div class="cal-title" id="calTitle"></div>
+          <button class="icon-btn sm" id="calNext" aria-label="Next month">›</button>
+          <button class="link-btn" id="calToday">Today</button>
+        </div>
+        <div class="cal-grid" id="calGrid"></div>
+        <div class="cal-legend"><span><i class="dot ev"></i>Event</span><span><i class="dot dl"></i>Deadline</span></div>
+      </div>
+      <div class="panel" id="dayPanel">
+        <h2 id="dayTitle">Today</h2>
+        <ul class="agenda" id="dayList"></ul>
+      </div>
+    </section>
+
+    <section class="col center">
+      <div class="panel carry" id="carryPanel" hidden>
+        <h2><span class="carry-icon">↻</span> Carried over <span class="count" id="carryCount"></span></h2>
+        <p class="muted small">Unfinished tasks past their deadline. Move them to today, tomorrow, or mark them done.</p>
+        <ul class="tasks" id="carryList"></ul>
+      </div>
+
+      <div class="matrix">
+        <div class="axis-x"><span>Urgent <small id="urgentRule"></small></span><span>Not urgent</span></div>
+        <div class="axis-y"><span>Important</span><span>Not important</span></div>
+        <div class="quad q1" data-q="1"><h3>Do first</h3><ul class="tasks" id="q1"></ul></div>
+        <div class="quad q2" data-q="2"><h3>Schedule</h3><ul class="tasks" id="q2"></ul></div>
+        <div class="quad q3" data-q="3"><h3>Do soon</h3><ul class="tasks" id="q3"></ul></div>
+        <div class="quad q4" data-q="4"><h3>Later</h3><ul class="tasks" id="q4"></ul></div>
+      </div>
+      <div class="muted small done-line" id="doneLine"></div>
+    </section>
+
+    <section class="col right">
+      <div class="panel" id="upPanel">
+        <div class="up-head">
+          <h2>Upcoming important</h2>
+          <div class="seg" role="tablist">
+            <button class="seg-btn active" data-up="imp">★ Important</button>
+            <button class="seg-btn" data-up="all">All</button>
+          </div>
+        </div>
+        <ul class="upcoming" id="upList"></ul>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <dialog id="editDlg">
+    <form method="dialog" id="editForm">
+      <h2 id="editTitle">Edit</h2>
+      <div class="seg type-seg">
+        <label><input type="radio" name="type" value="task"> Task</label>
+        <label><input type="radio" name="type" value="event"> Event</label>
+      </div>
+      <label class="field">Title<input name="title" required></label>
+      <div class="row">
+        <label class="field"><span id="dateLabel">Date</span><input type="date" name="date"></label>
+        <label class="field">Time<input type="time" name="time"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="important"> ★ Important</label>
+      <div class="dlg-actions">
+        <button type="button" class="btn danger" id="delBtn">Delete</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn" id="cancelBtn">Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="setDlg">
+    <form method="dialog" id="setForm">
+      <h2>Settings</h2>
+      <section class="acct" id="acct">
+        <h3>Cloud sync <span class="muted small">(laptop ↔ phone)</span></h3>
+        <div id="acctOut">
+          <label class="field">Email<input type="email" id="acctEmailIn" autocomplete="username"></label>
+          <label class="field">Password<input type="password" id="acctPass" autocomplete="current-password" minlength="6"></label>
+          <div class="acct-btns">
+            <button type="button" class="btn primary" id="signInBtn">Sign in</button>
+            <button type="button" class="btn" id="signUpBtn">Create account</button>
+            <button type="button" class="link-btn" id="forgotBtn">Forgot password?</button>
+          </div>
+        </div>
+        <div id="acctIn" hidden>
+          <p class="acct-line">Signed in as <b id="acctEmail"></b></p>
+          <p class="muted small" id="syncInfo"></p>
+          <div class="acct-btns">
+            <button type="button" class="btn" id="syncNowBtn">Sync now</button>
+            <button type="button" class="btn" id="signOutBtn">Sign out</button>
+          </div>
+        </div>
+        <p class="small acct-msg" id="acctMsg"></p>
+      </section>
+      <label class="field">A task is "urgent" when its deadline is within
+        <select name="urgentDays">
+          <option value="0">today only</option>
+          <option value="1">1 day</option>
+          <option value="2">2 days</option>
+          <option value="3">3 days</option>
+          <option value="5">5 days</option>
+          <option value="7">7 days</option>
+        </select>
+      </label>
+      <label class="field">Voice language
+        <select name="lang">
+          <option value="en-IN">English (India)</option>
+          <option value="en-US">English (US)</option>
+          <option value="en-GB">English (UK)</option>
+          <option value="hi-IN">Hindi (India), titles only</option>
+        </select>
+      </label>
+      <label class="field ext-only">Event reminder notification
+        <select name="remindMins">
+          <option value="0">Off</option>
+          <option value="10">10 min before</option>
+          <option value="30">30 min before</option>
+          <option value="60">1 hour before</option>
+          <option value="120">2 hours before</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" name="autoAdd"> Add voice items immediately (Undo shown in a toast)</label>
+      <div class="set-tools">
+        <button type="button" class="btn" id="exportBtn">Export backup</button>
+        <label class="btn">Import backup<input type="file" id="importFile" accept="application/json" hidden></label>
+        <button type="button" class="btn" id="clearDoneBtn">Clear completed</button>
+      </div>
+      <p class="muted small ext-only">Shortcuts: <kbd>V</kbd> speak · <kbd>/</kbd> type · <kbd>Esc</kbd> cancel. Open from anywhere with <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>.</p>
+      <div class="dlg-actions"><span class="spacer"></span><button class="btn primary">Done</button></div>
+    </form>
+  </dialog>
+
+  <script src="firebase-config.js"></script>
+  <script src="sync.js"></script>
+  <script src="parser.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
