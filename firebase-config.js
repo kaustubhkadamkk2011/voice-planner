@@ -1,6 +1,7 @@
-// Firebase project for Voice Planner. These values are public by design:
-// access to your data is protected by sign-in and the Firestore security rules.
+// The Firebase API key is NOT stored in this repository.
+// The deploy workflow (.github/workflows/pages.yml) fills in __FIREBASE_API_KEY__
+// from the FIREBASE_API_KEY repository secret when it publishes the site.
 (typeof self !== 'undefined' ? self : globalThis).FIREBASE_CONFIG = {
-  apiKey: 'AIzaSyDXH_KuwR6hVsJQWVUQFrWYItc0Urp2mNw',
+  apiKey: '__FIREBASE_API_KEY__',
   projectId: 'glass-arcanum-435416-i1',
 };
