@@ -114,8 +114,13 @@
       renderAccount(); renderSyncChip();
     });
     $('#syncChip').addEventListener('click', () => $('#settingsBtn').click());
-    setInterval(() => { if (!document.hidden) runSync(); else renderSyncChip(); }, 30000);
+    setInterval(() => { if (!document.hidden) runSync(); else renderSyncChip(); }, 20000);
+    // Sync as soon as the app is looked at again (iPhone home-screen apps fire visibilitychange, not focus),
+    // when the page is restored from the back/forward cache, and when the network comes back.
     window.addEventListener('focus', () => scheduleSync(200));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleSync(200); });
+    window.addEventListener('pageshow', () => scheduleSync(200));
+    window.addEventListener('online', () => scheduleSync(200));
   }
 
   // ---------- Date helpers ----------
