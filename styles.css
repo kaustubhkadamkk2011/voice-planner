@@ -1,3 +1,8 @@
+/* Keep the Task/Event toggle reachable by keyboard (radios hidden visually, not removed) */
+#editForm .type-seg label { position: relative; }
+#editForm .type-seg input { display: inline-block; position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+#editForm .type-seg label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+
 :root {
   --bg: #f4f5f7;
   --panel: #ffffff;
