@@ -93,3 +93,7 @@
   #planText { min-height: 200px; font-size: 14px; }
   .plan-task input[type="checkbox"] { width: 20px; height: 20px; }
 }
+
+/* Quick-add, editing, early start (M3) */
+.chip.plan-chip { color: #0d9488; border-color: color-mix(in srgb, #0d9488 40%, transparent); }
+.pv-diff { padding: 4px 9px; color: #0d9488; }

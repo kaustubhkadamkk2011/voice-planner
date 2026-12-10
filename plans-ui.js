@@ -367,6 +367,145 @@
     openEditor, closeEditor, updatePreview, editor, openCards, byId, active, today,
   };
   window.PlansUI = PlansUI;
+
+  // =====================================================================================
+  // M3: quick-add, editing a plan (text merge), finishing a stage early
+  // =====================================================================================
+  const planTasksOf = (plan) => P.planTasks(plan, tasks());
+  const stageOf = (plan, id) => plan.stages.find((s) => s.id === id);
+  const snapshot = (plan) => ({ plan: JSON.parse(JSON.stringify(plan)), tasks: JSON.parse(JSON.stringify(planTasksOf(plan))) });
+  function restore(snap) {
+    A.state.plans = plans().map((p) => (p.id === snap.plan.id ? snap.plan : p));
+    if (!byId(snap.plan.id)) A.state.plans.push(snap.plan);
+    A.state.tasks = tasks().filter((t) => t.planId !== snap.plan.id).concat(snap.tasks);
+    A.save();
+  }
+  /** Replace a plan and all its tasks in app state. */
+  function applyPlan(plan, planTasksNew) {
+    A.state.plans = plans().map((p) => (p.id === plan.id ? plan : p));
+    A.state.tasks = tasks().filter((t) => t.planId !== plan.id).concat(planTasksNew);
+  }
+  PlansUI.snapshot = snapshot; PlansUI.restore = restore; PlansUI.applyPlan = applyPlan;
+
+  // ---- quick add ("+prep / DSA: practice heaps !") through the main capture box
+  const QUICK_ERR = {
+    'no-plan': (r) => `No plan matches “${esc(r.query)}”`,
+    'ambiguous-plan': (r) => `Which plan? ${r.matches.map(esc).join(' or ')}`,
+    'no-stage': (r) => `No stage “${esc(r.query || '')}”${r.matches && r.matches.length ? ` (stages: ${r.matches.map(esc).join(', ')})` : ''}`,
+    'ambiguous-stage': (r) => `Which stage? ${r.matches.map(esc).join(' or ')}`,
+    'bad-date': (r) => `Couldn’t read the date “${esc(r.query)}”`,
+  };
+  function quickPreview(text) {
+    if (!/^\s*\+/.test(text)) return null;
+    const r = P.quickAdd(text, plans(), tasks(), today());
+    if (r.reason === 'not-quick') return '<span class="chip">Plan task: type “+plan: task” or “+plan / stage: task”</span>';
+    if (!r.ok) return `<span class="chip overdue">${(QUICK_ERR[r.reason] || (() => 'Can’t add this'))(r)}</span>`;
+    const st = stageOf(byId(r.planId), r.stageId);
+    const chips = ['<span class="chip type-task">◆ Plan task</span>', `<span class="chip plan-chip">→ ${esc(r.planName)} · ${esc(r.stageName)}</span>`];
+    if (r.pinned) chips.push(`<span class="chip">📌 ${fmtShort(r.pinned)}</span>`);
+    else if (st && st.start > today() && !st.startedEarly) chips.push(`<span class="chip">from ${fmtShort(st.start)}</span>`);
+    if (r.important) chips.push('<span class="chip imp">★ Important</span>');
+    chips.push(`<span class="chip">“${esc(r.title)}”</span>`);
+    return chips.join('');
+  }
+  function quickAdd(text) {
+    if (!/^\s*\+/.test(text)) return false;
+    const r = P.quickAdd(text, plans(), tasks(), today());
+    if (!r.ok) {
+      if (r.reason === 'not-quick') return false;
+      A.toast((QUICK_ERR[r.reason] || (() => 'Can’t add this'))(r));
+      setTimeout(() => { const i = $('#textInput'); i.value = text; i.dispatchEvent(new Event('input')); i.focus(); }, 0); // keep the text to fix
+      return true;
+    }
+    const plan = byId(r.planId);
+    const st = stageOf(plan, r.stageId);
+    const order = Math.max(-1, ...P.stageTasks(plan, tasks(), st.id).map((x) => x.order ?? 0)) + 1;
+    const t = P._d.taskFrom({ title: r.title, important: r.important, pinned: r.pinned, estimate: r.estimate, weight: r.estimate || 1, due: r.pinned || st.end }, plan, st.id, order, Date.now());
+    A.state.tasks.push(t);
+    if (!r.pinned) A.state.tasks = P.respread(plan, tasks(), st.id, today() > st.start ? today() : st.start);
+    A.save();
+    const later = st.start > today() && !st.startedEarly ? ` (shows from ${fmtShort(st.start)})` : '';
+    A.toast(`Added “${esc(r.title)}” to <b>${esc(plan.name)} · ${esc(st.name)}</b>${later}`, [['Undo', () => {
+      A.state.tasks = tasks().filter((x) => x.id !== t.id); A.save();
+    }]]);
+    return true;
+  }
+  if (A.addCaptureHook) A.addCaptureHook({ preview: quickPreview, add: quickAdd });
+
+  // ---- edit plan text
+  ext.actionButtons.push((plan) => (plan.status === 'archived' ? '' : '<button class="mini" data-act="edit">Edit text</button>'));
+  actions.edit = (plan) => openEditor({ mode: 'edit', planId: plan.id, text: P.toText(plan, planTasksOf(plan)), title: `Edit ${plan.name}` });
+  PlansUI.editOpts = (plan) => {
+    if (!plan) return {};
+    const t = today();
+    const locked = {};
+    plan.stages.forEach((s) => {
+      const list = P.stageTasks(plan, tasks(), s.id);
+      if (s.end < t || (list.length && list.every((x) => x.done) && s.start <= t)) locked[s.name] = { start: s.start, end: s.end };
+    });
+    return { start: plan.start, locked };
+  };
+  PlansUI.saveEdit = (plan, r) => {
+    if (!plan) return;
+    const snap = snapshot(plan);
+    const out = P.merge(plan, tasks(), r.plan, today());
+    applyPlan(out.plan, out.tasks);
+    A.save();
+    closeEditor();
+    const bits = [];
+    if (out.summary.added) bits.push(`${out.summary.added} added`);
+    if (out.summary.removed) bits.push(`${out.summary.removed} removed`);
+    if (out.summary.moved.length) bits.push(`moved into ${out.summary.moved.map(esc).join(', ')}`);
+    A.toast(`${esc(out.plan.name)} updated${bits.length ? ' · ' + bits.join(' · ') : ''}`, [['Undo', () => restore(snap)]]);
+  };
+  PlansUI.previewExtra = (r) => {
+    if (editor.mode !== 'edit' || !r.plan || r.plan.rough) return '';
+    const plan = byId(editor.planId);
+    if (!plan) return '';
+    const out = P.merge(plan, tasks(), r.plan, today());
+    const { added, removed, moved } = out.summary;
+    if (!added && !removed && !moved.length) return '<div class="pv-diff muted small">No task changes. Done tasks keep their ticks.</div>';
+    return `<div class="pv-diff small">On save: ${[added && `${added} new`, removed && `${removed} removed`, moved.length && `moved into ${moved.map(esc).join(', ')}`].filter(Boolean).join(' · ')}</div>`;
+  };
+
+  // ---- finishing a stage early
+  function startNext(plan) {
+    const snap = snapshot(plan);
+    const out = P.startNextNow(plan, tasks(), today());
+    const st = out.plan.stages.find((s) => s.start === today() && s.startedEarly);
+    applyPlan(out.plan, out.tasks.filter((t) => t.planId === plan.id));
+    A.save();
+    A.toast(`${st ? esc(st.name) + ' starts today' : 'Next stage started'} · target still ${fmtShort(out.plan.target)}`, [['Undo', () => restore(snap)]]);
+  }
+  actions['start-stage'] = (plan) => startNext(plan);
+  ext.stageButtons.push((plan, s) => {
+    if (plan.status !== 'active') return '';
+    const first = plan.stages.find((x) => x.start > today() && !x.startedEarly);
+    return first && first.id === s.id ? '<button class="mini" data-act="start-stage">Start now</button>' : '';
+  });
+  ext.afterToggle.push((t, plan) => {
+    if (!t.done) return false;
+    const st = stageOf(plan, t.stageId);
+    if (!st) return false;
+    const all = planTasksOf(plan);
+    if (all.length && all.every((x) => x.done)) {
+      A.toast(`🎉 Every task in <b>${esc(plan.name)}</b> is done!`, [['Undo', () => { t.done = false; t.doneAt = null; A.save(); }]]);
+      return true;
+    }
+    if (!P.stageTasks(plan, tasks(), st.id).every((x) => x.done)) return false;
+    const i = plan.stages.indexOf(st);
+    const next = plan.stages[i + 1];
+    if (next && next.start > today() && !next.startedEarly) {
+      A.toast(`${esc(st.name)} done, ${P._d.diffDays(today(), st.end) + 1} days early. Start ${esc(next.name)} now?`, [
+        ['Start now', () => startNext(byId(plan.id))],
+        ['Later', () => {}],
+      ]);
+      return true;
+    }
+    A.toast(`${esc(st.name)} done ✓`);
+    return true;
+  });
+
   wire();
   A.render();
 })();

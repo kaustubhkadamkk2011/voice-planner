@@ -86,7 +86,7 @@
       if (by) { const iso = readDate(by[1], today); if (iso) { pinned = iso; s = s.slice(0, by.index); } }
     }
     const title = s.replace(/\s+/g, ' ').trim();
-    return { title, important, pinned, estimate, done, badPin };
+    return { title, important, pinned, estimate, done, badPin, box: cb ? cb[1].toLowerCase() : null };
   }
 
   function parse(text, today, opts = {}) {
@@ -152,19 +152,19 @@
         const t = parseTaskText(tk[1], today);
         if (t.badPin) errors.push({ line: ln, msg: `Line ${ln}: couldn't read '${t.badPin}'.` });
         if (!t.title) return;
-        cur.tasks.push({ title: t.title, line: ln, important: t.important || plan.priority === 'high', pinned: t.pinned, estimate: t.estimate, weight: t.estimate || 1, done: t.done });
+        cur.tasks.push({ title: t.title, line: ln, important: t.important || plan.priority === 'high', pinned: t.pinned, estimate: t.estimate, weight: t.estimate || 1, done: t.done, box: t.box });
         return;
       }
       if (!sawPlan && !cur) return; // stray text before Plan: is ignored (error below covers it)
       // any other line inside a stage is treated as a task, so pasted notes still work
       if (cur) {
         const t = parseTaskText(line, today);
-        if (t.title) cur.tasks.push({ title: t.title, line: ln, important: t.important || plan.priority === 'high', pinned: t.pinned, estimate: t.estimate, weight: t.estimate || 1, done: t.done });
+        if (t.title) cur.tasks.push({ title: t.title, line: ln, important: t.important || plan.priority === 'high', pinned: t.pinned, estimate: t.estimate, weight: t.estimate || 1, done: t.done, box: t.box });
       }
     });
     if (!sawPlan) errors.push({ line: 1, msg: 'Line 1: start with `Plan: name`.' });
     if (plan.priority === 'high') plan.stages.forEach((s) => s.tasks.forEach((t) => (t.important = true)));
-    if (!plan.start) plan.start = today;
+    if (!plan.start) plan.start = opts.start || today; // editing keeps the plan's original start
     if (plan.target && plan.target < plan.start) {
       errors.push({ line: lines.findIndex((l) => /^\s*(target|by)\s*:/i.test(l)) + 1 || 1, msg: `Target ${fmtShort(plan.target)} is before the start ${fmtShort(plan.start)}.` });
     }
@@ -180,7 +180,7 @@
       stages: plan.stages.map((s) => ({
         name: s.name, line: s.line, spec: s.spec, lengthDays: s.lengthDays,
         start: s.start || null, end: s.end || null, days: s.start && s.end ? spanDays(s.start, s.end) : null,
-        tasks: s.tasks.map((t) => ({ title: t.title, line: t.line, important: t.important, pinned: t.pinned, estimate: t.estimate, weight: t.weight, done: t.done, due: t.due || null })),
+        tasks: s.tasks.map((t) => ({ title: t.title, line: t.line, important: t.important, pinned: t.pinned, estimate: t.estimate, weight: t.weight, done: t.done, box: t.box || null, due: t.due || null })),
       })),
     };
     if (rough) out.rough = true;
@@ -381,10 +381,124 @@
     return tasks.map((t) => (dues.has(t.id) ? { ...t, deadline: dues.get(t.id) } : t));
   }
 
+  // ---------- quick add: "+plan / stage: task" ----------
+  const norm = (x) => String(x || '').toLowerCase().replace(/[^a-z0-9& ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const sing = (w) => (w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w);
+  /** Does a typed short name match a full name? Exact, substring, or every typed word starts a word of the name. */
+  function nameScore(query, name) {
+    const q = norm(query), n = norm(name);
+    if (!q) return 0;
+    if (q === n) return 3;
+    if (n.includes(q)) return 2;
+    const nw = n.split(' ').map(sing);
+    return q.split(' ').map(sing).every((w) => nw.some((x) => x.startsWith(w))) ? 1 : 0;
+  }
+  function bestMatches(query, list, nameOf) {
+    const scored = list.map((x) => [x, nameScore(query, nameOf(x))]).filter(([, sc]) => sc > 0);
+    if (!scored.length) return [];
+    const top = Math.max(...scored.map(([, sc]) => sc));
+    return scored.filter(([, sc]) => sc === top).map(([x]) => x);
+  }
+
+  function quickAdd(input, plans, tasks, today) {
+    const m = String(input || '').trim().match(/^\+\s*([^:/]+?)\s*(?:\/\s*([^:]+?)\s*)?:\s*(.+)$/);
+    if (!m) return { ok: false, reason: 'not-quick' };
+    const live = (plans || []).filter((p) => p.status === 'active' || p.status === 'paused');
+    const pm = bestMatches(m[1], live, (p) => p.name);
+    if (!pm.length) return { ok: false, reason: 'no-plan', query: m[1] };
+    if (pm.length > 1) return { ok: false, reason: 'ambiguous-plan', matches: pm.map((p) => p.name) };
+    const plan = pm[0];
+    let stage;
+    if (m[2]) {
+      const sm = bestMatches(m[2], plan.stages, (s) => s.name);
+      if (!sm.length) return { ok: false, reason: 'no-stage', planId: plan.id, query: m[2], matches: plan.stages.map((s) => s.name) };
+      if (sm.length > 1) return { ok: false, reason: 'ambiguous-stage', planId: plan.id, matches: sm.map((s) => s.name) };
+      stage = sm[0];
+    } else stage = currentStage(plan, tasks || [], today);
+    if (!stage) return { ok: false, reason: 'no-stage', planId: plan.id, matches: [] };
+    const t = parseTaskText(m[3], today);
+    if (!t.title) return { ok: false, reason: 'not-quick' };
+    if (t.badPin) return { ok: false, reason: 'bad-date', planId: plan.id, query: t.badPin };
+    return {
+      ok: true, planId: plan.id, stageId: stage.id, planName: plan.name, stageName: stage.name,
+      title: t.title, important: t.important || plan.priority === 'high', pinned: t.pinned, estimate: t.estimate,
+    };
+  }
+
+  // ---------- finishing a stage early ----------
+  /** The next stage that hasn't started yet becomes current today. Later stages move earlier by the days saved;
+   *  the target stays, so the saved days become slack at the end. */
+  function startNextNow(plan, tasks, today) {
+    const idx = plan.stages.findIndex((s) => s.start > today && !s.startedEarly);
+    if (idx < 0) return { plan, tasks };
+    const delta = diffDays(today, plan.stages[idx].start); // days saved
+    const stages = plan.stages.map((s, i) => {
+      if (i < idx - 1) return { ...s };
+      if (i === idx - 1) {
+        const end = addDays(today, -1);
+        return { ...s, end: end >= s.start ? (end < s.end ? end : s.end) : s.start };
+      }
+      if (i === idx) return { ...s, start: today, end: addDays(s.end, -delta), startedEarly: true };
+      return { ...s, start: addDays(s.start, -delta), end: addDays(s.end, -delta) };
+    });
+    const out = { ...plan, stages };
+    const later = new Set(stages.slice(idx + 1).map((s) => s.id));
+    let ts = tasks.map((t) => (t.planId === plan.id && later.has(t.stageId) && !t.done && !t.pinned && t.deadline
+      ? { ...t, deadline: addDays(t.deadline, -delta) } : t));
+    ts = respread(out, ts, stages[idx].id, today);
+    return { plan: out, tasks: ts };
+  }
+
+  // ---------- editing: merge the edited text into the stored plan ----------
+  /** Keeps task ids and done state for lines that still exist (matched by title), adds new lines, drops removed
+   *  lines. Returns only this plan's tasks. */
+  function merge(oldPlan, oldTasks, parsed, today, now = Date.now()) {
+    const mine = planTasks(oldPlan, oldTasks);
+    const used = new Set();
+    const oldStageByName = new Map(oldPlan.stages.map((s) => [norm(s.name), s]));
+    const stages = parsed.stages.map((s) => {
+      const o = oldStageByName.get(norm(s.name));
+      if (o) oldStageByName.delete(norm(s.name));
+      return { id: o ? o.id : 's' + uid(), name: s.name, spec: s.spec, lengthDays: s.lengthDays, start: s.start, end: s.end,
+        startedEarly: !!(o && o.startedEarly && s.start <= (o.start || s.start)) };
+    });
+    const plan = {
+      ...oldPlan, name: parsed.name, start: parsed.start, target: parsed.target, checkin: parsed.checkin, priority: parsed.priority,
+      startExplicit: !!parsed.startExplicit, targetExplicit: !!parsed.targetExplicit, stages,
+    };
+    const summary = { added: 0, removed: 0, moved: [] };
+    const out = [];
+    parsed.stages.forEach((ps, si) => {
+      const stageId = stages[si].id;
+      ps.tasks.forEach((pt, order) => {
+        const key = norm(pt.title);
+        const cands = mine.filter((t) => !used.has(t.id) && norm(t.title) === key);
+        const old = cands.find((t) => t.stageId === stageId) || cands[0];
+        if (old) {
+          used.add(old.id);
+          if (old.stageId !== stageId && !summary.moved.includes(ps.name)) summary.moved.push(ps.name);
+          // [x] marks done, an explicit [ ] un-ticks, a bare line keeps whatever the task already was
+          const done = pt.box === ' ' ? false : !!(pt.done || old.done);
+          out.push({
+            ...old, title: pt.title, important: !!pt.important, pinned: pt.pinned || null,
+            estimate: pt.estimate == null ? null : pt.estimate, weight: pt.weight || 1, stageId, order,
+            done, doneAt: done ? (old.done ? old.doneAt : now) : null,
+            deadline: done && old.done ? old.deadline : pt.due,
+          });
+        } else {
+          summary.added++;
+          out.push(taskFrom(pt, plan, stageId, order, now));
+        }
+      });
+    });
+    summary.removed = mine.filter((t) => !used.has(t.id)).length;
+    return { plan, tasks: out, summary };
+  }
+
   const Plans = {
     parse, create, toText, templateText, visible, progress, currentStage, respread,
-    planTasks, stageTasks,
-    _d: { addDays, diffDays, spanDays, readDate, fmtShort, fmtDate, weekdayOf, uid },
+    planTasks, stageTasks, quickAdd, startNextNow, merge, nameScore,
+    _d: { addDays, diffDays, spanDays, readDate, fmtShort, fmtDate, weekdayOf, uid, parseTaskText, taskFrom },
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Plans;
   else root.Plans = Plans;
