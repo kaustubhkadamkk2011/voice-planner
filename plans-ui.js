@@ -377,7 +377,8 @@
   function restore(snap) {
     A.state.plans = plans().map((p) => (p.id === snap.plan.id ? snap.plan : p));
     if (!byId(snap.plan.id)) A.state.plans.push(snap.plan);
-    A.state.tasks = tasks().filter((t) => t.planId !== snap.plan.id).concat(snap.tasks);
+    const ids = new Set(snap.tasks.map((t) => t.id)); // also drops detached copies (delete with "keep tasks")
+    A.state.tasks = tasks().filter((t) => t.planId !== snap.plan.id && !ids.has(t.id)).concat(snap.tasks);
     A.save();
   }
   /** Replace a plan and all its tasks in app state. */
@@ -505,6 +506,207 @@
     A.toast(`${esc(st.name)} done ✓`);
     return true;
   });
+
+
+  // =====================================================================================
+  // M4: falling behind, weekly check-in, pause/resume, archive/restore/delete, templates
+  // =====================================================================================
+  function commit(plan, out, msg) {
+    const snap = snapshot(plan);
+    applyPlan(out.plan, (out.tasks || tasks()).filter((t) => t.planId === plan.id));
+    A.save();
+    if (msg) A.toast(msg, [['Undo', () => restore(snap)]]);
+  }
+
+  // ---- slip banner (Flow 6)
+  const snoozed = (plan) => plan.snoozedUntil && plan.snoozedUntil > today();
+  ext.extras.push((plan, prog) => {
+    if (plan.status !== 'active' || !prog.slipped || snoozed(plan)) return '';
+    const cs = stageOf(plan, prog.currentStageId);
+    const next = cs && plan.stages[plan.stages.indexOf(cs) + 1];
+    const late = cs && cs.end < today() ? `ended ${fmtShort(cs.end)}` : `${prog.daysLeft} day${prog.daysLeft === 1 ? '' : 's'} left`;
+    return `<div class="plan-banner" role="alert">
+      <div><b>${esc(cs ? cs.name : 'This stage')} is behind:</b> ${prog.tasksLeft} task${prog.tasksLeft === 1 ? '' : 's'} open, ${late}.</div>
+      <div class="pb-btns">
+        <button class="mini" data-slip="push" title="Give this stage the days it needs; later stages and the target move">Push dates</button>
+        <button class="mini" data-slip="squeeze" title="Keep the target; later stages get shorter">Keep target</button>
+        ${next ? `<button class="mini" data-slip="move" title="Carry the open tasks into ${esc(next.name)}">Move to ${esc(next.name)}</button>` : ''}
+        <button class="mini" data-slip="later">Later</button>
+      </div>
+    </div>`;
+  });
+  const SLIP_MSG = {
+    push: (o) => `Dates pushed · target now ${fmtShort(o.plan.target)}`,
+    squeeze: (o) => `Later stages squeezed · target stays ${fmtShort(o.plan.target)}`,
+    move: () => 'Open tasks moved to the next stage',
+    later: (o) => `OK, I’ll remind you ${fmtShort(o.plan.snoozedUntil)}`,
+  };
+  function onSlip(plan, choice) {
+    const out = P.applySlip(plan, tasks(), choice, today());
+    commit(plan, out, SLIP_MSG[choice](out));
+  }
+
+  // ---- weekly check-in (Flow 8)
+  /** Most recent check-in moment (date) that has passed, or null. */
+  function dueCheckin(plan) {
+    if (!plan.checkin || plan.status !== 'active') return null;
+    const t = today();
+    const now = new Date();
+    const hm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    let d = addDays(t, -((P._d.weekdayOf(t) - plan.checkin.weekday + 7) % 7));
+    if (d === t && hm < plan.checkin.time) d = addDays(d, -7);
+    const created = new Date(plan.createdAt || 0);
+    const createdDay = `${created.getFullYear()}-${String(created.getMonth() + 1).padStart(2, '0')}-${String(created.getDate()).padStart(2, '0')}`;
+    if (d < createdDay) return null;
+    if (plan.lastCheckin && plan.lastCheckin >= d) return null;
+    return d;
+  }
+  ext.extras.push((plan, prog) => {
+    const d = dueCheckin(plan);
+    if (!d) return '';
+    const t = today();
+    const mine = planTasksOf(plan);
+    const weekAgo = addDays(t, -7);
+    const dayOf = (ms) => { const x = new Date(ms); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+    const done = mine.filter((x) => x.done && x.doneAt && dayOf(x.doneAt) > weekAgo).length;
+    const slipped = mine.filter((x) => !x.done && x.deadline && x.deadline < t && P.visible(x, plan, t)).length;
+    const nextWeek = mine.filter((x) => !x.done && x.deadline && x.deadline >= t && x.deadline < addDays(t, 7)).length;
+    return `<div class="checkin-card">
+      <div class="ci-title">Weekly check-in</div>
+      <div class="ci-stats"><span><b>${done}</b> done this week</span><span><b>${slipped}</b> slipped</span><span><b>${nextWeek}</b> due next week</span></div>
+      <div class="pb-btns">
+        <button class="mini" data-checkin="ok">Looks good</button>
+        <button class="mini" data-checkin="adjust">Adjust plan</button>
+        <button class="mini" data-checkin="fix"${slipped ? '' : ' disabled'} title="Re-spread overdue tasks from today">Fix slipped</button>
+      </div>
+    </div>`;
+  });
+  function onCheckin(plan, choice) {
+    const stamped = { ...plan, lastCheckin: today() };
+    if (choice === 'fix') {
+      const cs = P.currentStage(plan, tasks(), today());
+      let ts = tasks();
+      if (cs) ts = P.respread(stamped, ts, cs.id, today());
+      commit(plan, { plan: stamped, tasks: ts }, 'Overdue tasks re-spread from today');
+      return;
+    }
+    applyPlan(stamped, planTasksOf(plan));
+    A.save();
+    if (choice === 'adjust') actions.edit(byId(plan.id));
+  }
+
+  // ---- pause / resume / archive / restore (Flow 9)
+  ext.actionButtons.push((plan) => {
+    if (plan.status === 'archived') return '<button class="mini" data-act="restore">Restore</button><button class="mini danger" data-act="delete">Delete</button>';
+    return (plan.status === 'paused' ? '<button class="mini" data-act="resume">Resume</button>' : '<button class="mini" data-act="pause">Pause</button>')
+      + '<button class="mini" data-act="template">Save as template</button>'
+      + '<button class="mini" data-act="archive">Archive</button>'
+      + '<button class="mini danger" data-act="delete">Delete</button>';
+  });
+  actions.pause = (plan) => commit(plan, P.pause(plan, today()), `${esc(plan.name)} paused · its tasks are hidden until you resume`);
+  actions.resume = (plan) => {
+    const out = P.resume(plan, tasks(), today());
+    const n = plan.pausedAt ? P._d.diffDays(plan.pausedAt, today()) : 0;
+    commit(plan, out, `${esc(plan.name)} resumed${n > 0 ? ` · dates moved ${n} day${n === 1 ? '' : 's'} later` : ''}`);
+  };
+  actions.archive = (plan) => {
+    $('#plansArchivedWrap').open = true; // show where it went; Restore is one click away
+    commit(plan, { plan: { ...plan, status: 'archived', archivedAt: today() } }, `${esc(plan.name)} archived`);
+  };
+  actions.restore = (plan) => {
+    openCards.add(plan.id);
+    commit(plan, { plan: { ...plan, status: 'active', archivedAt: null } }, `${esc(plan.name)} restored`);
+  };
+
+  // ---- delete with "keep unfinished tasks" (Flow 9)
+  function ensureDelDialog() {
+    let d = $('#planDelDlg');
+    if (d) return d;
+    d = document.createElement('dialog');
+    d.id = 'planDelDlg';
+    d.innerHTML = `<form method="dialog">
+      <h2>Delete plan?</h2>
+      <p class="muted small" id="planDelText"></p>
+      <label class="check"><input type="checkbox" id="planKeepTasks"> Keep unfinished tasks as normal tasks</label>
+      <div class="dlg-actions"><span class="spacer"></span>
+        <button type="button" class="btn" id="planDelCancel">Cancel</button>
+        <button type="button" class="btn danger" id="planDelConfirm">Delete plan</button>
+      </div></form>`;
+    document.body.appendChild(d);
+    $('#planDelCancel').addEventListener('click', () => d.close());
+    $('#planDelConfirm').addEventListener('click', () => {
+      const plan = byId(d.dataset.planId);
+      d.close();
+      if (plan) deletePlan(plan, $('#planKeepTasks').checked);
+    });
+    return d;
+  }
+  function deletePlan(plan, keep) {
+    const snap = snapshot(plan);
+    const mine = planTasksOf(plan);
+    const kept = keep ? mine.filter((t) => !t.done).map((t) => {
+      const { planId, stageId, order, pinned, estimate, weight, ...rest } = t;
+      return rest;
+    }) : [];
+    A.state.plans = plans().filter((p) => p.id !== plan.id);
+    A.state.tasks = tasks().filter((t) => t.planId !== plan.id).concat(kept);
+    openCards.delete(plan.id);
+    A.save();
+    A.toast(`${esc(plan.name)} deleted${kept.length ? ` · ${kept.length} task${kept.length === 1 ? '' : 's'} kept` : ''}`, [['Undo', () => restore(snap)]]);
+  }
+  actions.delete = (plan) => {
+    const d = ensureDelDialog();
+    d.dataset.planId = plan.id;
+    const open = planTasksOf(plan).filter((t) => !t.done).length;
+    $('#planDelText').textContent = `“${plan.name}” and its ${planTasksOf(plan).length} tasks will be removed (${open} unfinished).`;
+    $('#planKeepTasks').checked = false;
+    d.showModal();
+  };
+
+  // ---- templates (Flow 10)
+  const BUILTIN = [
+    { id: 'b-interview', name: 'Interview prep (starter)', text: 'Plan: Interview prep\nTarget: in 6 weeks\nCheck-in: Sunday 7pm\n\n# DSA | 3w\n- Arrays & strings\n- Trees & graphs ~2d\n- Dynamic programming ~2d\n- 50 LeetCode mediums !\n\n# System design | 2w\n- Load balancing, caching basics\n- Design a URL shortener\n- Design a chat app\n\n# Mock interviews | 1w\n- 3 mock interviews !\n- Behavioural stories (STAR)\n' },
+    { id: 'b-course', name: 'Online course', text: 'Plan: Course name\nTarget: in 8 weeks\nCheck-in: Sunday 6pm\n\n# Basics | 2w\n- Watch modules 1-3\n- Notes and flashcards\n\n# Practice | 4w\n- Weekly assignments ~2d\n- Mini project ~4d !\n\n# Wrap up | 2w\n- Revise weak topics\n- Final exam !\n' },
+    { id: 'b-project', name: 'Side project', text: 'Plan: Side project\nTarget: in 2 months\nCheck-in: Saturday 10am\n\n# Plan\n- Write the one-page spec\n- Pick the stack\n\n# Build\n- Core feature ~5d !\n- Second feature ~3d\n- Tests ~2d\n\n# Launch | 1w\n- Landing page\n- Share with 10 people !\n' },
+  ];
+  const templates = () => A.state.templates || (A.state.templates = []);
+  PlansUI.fillTemplates = () => {
+    const sel = $('#planTemplate');
+    const saved = templates().map((t) => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('');
+    sel.innerHTML = '<option value="">Blank</option>'
+      + (saved ? `<optgroup label="Your templates">${saved}</optgroup>` : '')
+      + `<optgroup label="Starters">${BUILTIN.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</optgroup>`;
+  };
+  function onTemplatePick() {
+    const id = $('#planTemplate').value;
+    const tpl = templates().find((t) => t.id === id) || BUILTIN.find((t) => t.id === id);
+    const text = tpl ? tpl.text : '';
+    $('#planText').value = text;
+    editor.baseline = text; // loading a template isn't an edit worth guarding
+    editor.confirmDiscard = false; $('#planCancelBtn').textContent = 'Cancel'; $('#planDlgMsg').textContent = '';
+    updatePreview();
+    $('#planText').focus();
+  }
+  actions.template = (plan) => {
+    const text = P.templateText(plan, planTasksOf(plan));
+    const list = templates();
+    const old = list.find((t) => t.name.toLowerCase() === plan.name.toLowerCase());
+    if (old) { old.text = text; old.updatedAt = Date.now(); } else list.push({ id: 'm' + P._d.uid(), name: plan.name, text, createdAt: Date.now() });
+    A.save();
+    A.toast(`Saved “${esc(plan.name)}” as a template · pick it under “Start from” in New plan`);
+  };
+
+  // ---- wiring for M4 controls
+  $('#plansPanel').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-slip], button[data-checkin]');
+    if (!b) return;
+    const plan = byId(b.closest('.plan-card').dataset.planId);
+    if (!plan) return;
+    e.stopPropagation();
+    if (b.dataset.slip) onSlip(plan, b.dataset.slip); else onCheckin(plan, b.dataset.checkin);
+  }, true);
+  $('#planTemplate').addEventListener('change', onTemplatePick);
+  PlansUI.deletePlan = deletePlan; PlansUI.dueCheckin = dueCheckin;
 
   wire();
   A.render();
