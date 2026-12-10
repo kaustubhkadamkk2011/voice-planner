@@ -495,9 +495,84 @@
     return { plan, tasks: out, summary };
   }
 
+  // ---------- falling behind: slip choices ----------
+  /** Next check-in date strictly after today, or null when the plan has no check-in. */
+  function nextCheckin(plan, today) {
+    if (!plan.checkin) return null;
+    const d = (plan.checkin.weekday - weekdayOf(today) + 7) % 7 || 7;
+    return addDays(today, d);
+  }
+  const shiftStage = (s, n) => ({ ...s, start: addDays(s.start, n), end: addDays(s.end, n) });
+  /** Shift open, unpinned task dates of the given stages by n days. */
+  function shiftTasks(plan, tasks, stageIds, n) {
+    const ids = new Set(stageIds);
+    return tasks.map((t) => (t.planId === plan.id && ids.has(t.stageId) && !t.done && !t.pinned && t.deadline
+      ? { ...t, deadline: addDays(t.deadline, n) } : t));
+  }
+
+  /** choice: 'push' (move later stages and the target), 'squeeze' (keep the target, shrink later stages),
+   *  'move' (carry the open tasks into the next stage), 'later' (hide the warning until the next check-in). */
+  function applySlip(plan, tasks, choice, today) {
+    if (choice === 'later') {
+      return { plan: { ...plan, snoozedUntil: nextCheckin(plan, today) || addDays(today, 7) }, tasks };
+    }
+    const cs = currentStage(plan, tasks, today);
+    if (!cs) return { plan, tasks };
+    const idx = plan.stages.findIndex((s) => s.id === cs.id);
+    const open = stageTasks(plan, tasks, cs.id).filter((t) => !t.done);
+    const next = plan.stages[idx + 1];
+    if (choice === 'move' && next) {
+      const order0 = Math.max(-1, ...stageTasks(plan, tasks, next.id).map((t) => t.order ?? 0)) + 1;
+      const moving = new Map(open.map((t, i) => [t.id, i]));
+      let ts = tasks.map((t) => (moving.has(t.id) ? { ...t, stageId: next.id, order: order0 + moving.get(t.id), pinned: null } : t));
+      const out = { ...plan, snoozedUntil: null };
+      ts = respread(out, ts, next.id, today > next.start ? today : next.start);
+      return { plan: out, tasks: ts };
+    }
+    const openW = open.reduce((a, t) => a + (t.weight || 1), 0);
+    let newEnd = addDays(today, Math.max(1, openW) - 1);
+    if (newEnd < cs.end) newEnd = cs.end;
+    const shift = diffDays(cs.end, newEnd);
+    const later = plan.stages.slice(idx + 1);
+    let stages, target = plan.target;
+    if (choice === 'squeeze' && later.length) {
+      const avail = Math.max(later.length, diffDays(newEnd, plan.target));
+      const need = later.reduce((a, s) => a + spanDays(s.start, s.end), 0);
+      const lens = later.map((s) => Math.max(1, Math.floor(spanDays(s.start, s.end) * avail / need)));
+      lens[lens.length - 1] = Math.max(1, lens[lens.length - 1] + avail - lens.reduce((a, b) => a + b, 0));
+      let cursor = addDays(newEnd, 1);
+      const squeezed = later.map((s, i) => { const st = { ...s, start: cursor, end: addDays(cursor, lens[i] - 1) }; cursor = addDays(st.end, 1); return st; });
+      stages = [...plan.stages.slice(0, idx), { ...cs, end: newEnd }, ...squeezed];
+      if (addDays(cursor, -1) > target) target = addDays(cursor, -1);
+    } else {
+      stages = [...plan.stages.slice(0, idx), { ...cs, end: newEnd }, ...later.map((s) => shiftStage(s, shift))];
+      target = addDays(plan.target, shift);
+    }
+    const out = { ...plan, stages, target, snoozedUntil: null };
+    let ts = tasks;
+    if (choice === 'squeeze') stages.slice(idx + 1).forEach((s) => { ts = respread(out, ts, s.id); });
+    else ts = shiftTasks(plan, ts, later.map((s) => s.id), shift);
+    ts = respread(out, ts, cs.id, today);
+    return { plan: out, tasks: ts };
+  }
+
+  // ---------- pause / resume ----------
+  function pause(plan, today) {
+    return { plan: { ...plan, status: 'paused', pausedAt: today } };
+  }
+  /** Unfinished stages, the target and open task dates move later by the days spent paused. */
+  function resume(plan, tasks, today) {
+    const n = plan.pausedAt ? Math.max(0, diffDays(plan.pausedAt, today)) : 0;
+    const from = plan.pausedAt || today;
+    const moved = plan.stages.filter((s) => s.end >= from).map((s) => s.id);
+    const stages = plan.stages.map((s) => (moved.includes(s.id) ? shiftStage(s, n) : s));
+    const out = { ...plan, status: 'active', pausedAt: null, stages, target: addDays(plan.target, n) };
+    return { plan: out, tasks: n ? shiftTasks(plan, tasks, moved, n) : tasks };
+  }
+
   const Plans = {
     parse, create, toText, templateText, visible, progress, currentStage, respread,
-    planTasks, stageTasks, quickAdd, startNextNow, merge, nameScore,
+    planTasks, stageTasks, quickAdd, startNextNow, merge, nameScore, applySlip, pause, resume, nextCheckin,
     _d: { addDays, diffDays, spanDays, readDate, fmtShort, fmtDate, weekdayOf, uid, parseTaskText, taskFrom },
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Plans;
