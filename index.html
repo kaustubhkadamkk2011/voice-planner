@@ -12,6 +12,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Planner">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="plans.css">
 </head>
 <body>
   <header class="top">
@@ -49,11 +50,12 @@
           <button class="link-btn" id="calToday">Today</button>
         </div>
         <div class="cal-grid" id="calGrid"></div>
-        <div class="cal-legend"><span><i class="dot ev"></i>Event</span><span><i class="dot dl"></i>Deadline</span></div>
+        <div class="cal-legend"><span><i class="dot ev"></i>Event</span><span><i class="dot dl"></i>Deadline</span><span><i class="dot pl"></i>Plan</span></div>
       </div>
       <div class="panel" id="dayPanel">
         <h2 id="dayTitle">Today</h2>
         <ul class="agenda" id="dayList"></ul>
+        <div class="plan-today-line" id="planToday" hidden></div>
       </div>
     </section>
 
@@ -76,6 +78,18 @@
     </section>
 
     <section class="col right">
+      <div class="panel" id="plansPanel">
+        <div class="plans-head">
+          <h2>Plans</h2>
+          <button class="mini" id="newPlanBtn" title="Write a long-term plan in stages">+ New plan</button>
+        </div>
+        <div id="plansNotice"></div>
+        <div id="plansList"></div>
+        <details id="plansArchivedWrap" hidden>
+          <summary>Archived <span class="count" id="plansArchivedCount"></span></summary>
+          <div id="plansArchived"></div>
+        </details>
+      </div>
       <div class="panel" id="upPanel">
         <div class="up-head">
           <h2>Upcoming important</h2>
@@ -109,6 +123,44 @@
         <span class="spacer"></span>
         <button type="button" class="btn" id="cancelBtn">Cancel</button>
         <button type="submit" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="planDlg" aria-labelledby="planDlgTitle">
+    <form method="dialog" id="planForm">
+      <div class="plan-dlg-head">
+        <h2 id="planDlgTitle">New plan</h2>
+        <label class="tpl-pick">Start from
+          <select id="planTemplate"><option value="">Blank</option></select>
+        </label>
+      </div>
+      <details class="plan-help">
+        <summary>How to write a plan</summary>
+        <div class="plan-help-body">
+          <p><code>Plan: name</code> first. Optional: <code>Target: 15 Jan</code>, <code>Start: Monday</code>, <code>Check-in: Sunday 7pm</code>, <code>Priority: high</code>.</p>
+          <p>Stages start with <code>#</code>: <code># DSA | 3w</code>, <code>| 10d</code>, <code>| 15–31 Dec</code> or <code>| until 31 Dec</code>. No length = share what's left.</p>
+          <p>Tasks start with <code>-</code>. Add <code>!</code> important, <code>@20 Dec</code> fixed date, <code>~2d</code> or <code>~4h</code> effort, <code>[x]</code> already done, <code>//</code> comment.</p>
+        </div>
+      </details>
+      <textarea id="planText" spellcheck="false" autocomplete="off" aria-label="Plan text" placeholder="Plan: Interview prep
+Target: 15 Jan
+Check-in: Sunday 7pm
+
+# DSA | 3w
+- Arrays &amp; strings
+- Trees &amp; graphs ~2d
+- 50 LeetCode mediums !
+
+# System design | 2w
+- Design a URL shortener
+- Design a chat app @3 Jan"></textarea>
+      <div class="plan-preview" id="planPreview" aria-live="polite"></div>
+      <div class="dlg-actions">
+        <span class="small muted" id="planDlgMsg"></span>
+        <span class="spacer"></span>
+        <button type="button" class="btn" id="planCancelBtn">Cancel</button>
+        <button type="button" class="btn primary" id="planSaveBtn" disabled>Save plan</button>
       </div>
     </form>
   </dialog>
@@ -179,5 +231,7 @@
   <script src="sync.js"></script>
   <script src="parser.js"></script>
   <script src="app.js"></script>
+  <script src="plans.js"></script>
+  <script src="plans-ui.js"></script>
 </body>
 </html>

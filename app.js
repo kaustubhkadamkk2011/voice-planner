@@ -6,7 +6,7 @@
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   const DEFAULT_SETTINGS = { urgentDays: 2, lang: 'en-IN', remindMins: 30, autoAdd: true };
-  let state = { tasks: [], events: [], settings: { ...DEFAULT_SETTINGS } };
+  let state = { tasks: [], events: [], plans: [], templates: [], settings: { ...DEFAULT_SETTINGS } };
   let view = { month: day0(new Date()), selected: ymd(new Date()), upMode: 'imp' };
   let editing = null;
 
@@ -18,7 +18,7 @@
   }
   const store = {
     async load() {
-      if (hasChrome) return chrome.storage.local.get(['tasks', 'events', 'settings']);
+      if (hasChrome) return chrome.storage.local.get(['tasks', 'events', 'settings', 'plans', 'templates']);
       try { return JSON.parse(localStorage.getItem('voicePlanner') || '{}'); } catch { return {}; }
     },
     async save() {
@@ -46,7 +46,7 @@
     try {
       const merged = await Cloud.sync(state);
       if (merged && v === localVersion) {
-        state = { tasks: merged.tasks, events: merged.events, settings: { ...DEFAULT_SETTINGS, ...(merged.settings || {}) } };
+        state = { tasks: merged.tasks, events: merged.events, plans: merged.plans || [], templates: merged.templates || [], settings: { ...DEFAULT_SETTINGS, ...(merged.settings || {}) } };
         await save(true);
       } else if (merged) {
         scheduleSync(300); // edited while syncing: sync again with the newer local state
@@ -166,7 +166,10 @@
     return 4;
   }
   const QNAME = { 1: 'Do first', 2: 'Schedule', 3: 'Do soon', 4: 'Later' };
-  const isCarry = (t) => !t.done && t.deadline && daysUntil(t.deadline) < 0;
+  // Plan tasks only show once their stage has started (and while their plan is active); see plans.js visible()
+  const planOf = (t) => (t.planId ? (state.plans || []).find((p) => p.id === t.planId) : null);
+  const shown = (t) => !t.planId || !window.Plans || window.Plans.visible(t, planOf(t), todayStr());
+  const isCarry = (t) => !t.done && t.deadline && daysUntil(t.deadline) < 0 && shown(t);
 
   // ---------- Rendering ----------
   function render() {
@@ -175,6 +178,7 @@
     renderDay();
     renderMatrix();
     renderUpcoming();
+    if (window.PlansUI) window.PlansUI.render();
   }
 
   function renderHeader() {
@@ -182,7 +186,7 @@
     $('#todayDate').textContent = `${DOW[d.getDay()]}, ${d.getDate()} ${MON[d.getMonth()]}`;
     const t = todayStr();
     const evToday = state.events.filter((e) => e.date === t).length;
-    const dueToday = state.tasks.filter((x) => !x.done && x.deadline === t).length;
+    const dueToday = state.tasks.filter((x) => !x.done && x.deadline === t && shown(x)).length;
     const carry = state.tasks.filter(isCarry).length;
     const bits = [`${evToday} event${evToday === 1 ? '' : 's'}`, `${dueToday} due`];
     if (carry) bits.push(`${carry} carried over`);
@@ -197,7 +201,8 @@
     const first = new Date(m.getFullYear(), m.getMonth(), 1);
     const start = addDays(first, -((first.getDay() + 6) % 7)); // weeks start Monday
     const evDays = new Set(state.events.map((e) => e.date));
-    const dlDays = new Set(state.tasks.filter((t) => !t.done && t.deadline).map((t) => t.deadline));
+    const dlDays = new Set(state.tasks.filter((t) => !t.done && t.deadline && shown(t)).map((t) => t.deadline));
+    const plDays = window.PlansUI ? window.PlansUI.markerDays() : new Map();
     const t = todayStr();
     let html = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => `<div class="cal-dow">${d[0]}${d[1]}</div>`).join('');
     for (let i = 0; i < 42; i++) {
@@ -207,7 +212,7 @@
       if (d.getMonth() !== m.getMonth()) cls.push('other');
       if (s === t) cls.push('today');
       if (s === view.selected) cls.push('sel');
-      const dots = (evDays.has(s) ? '<i class="dot ev"></i>' : '') + (dlDays.has(s) ? '<i class="dot dl"></i>' : '');
+      const dots = (evDays.has(s) ? '<i class="dot ev"></i>' : '') + (dlDays.has(s) ? '<i class="dot dl"></i>' : '') + (plDays.has(s) ? `<i class="dot pl" title="${esc(plDays.get(s).join(', '))}"></i>` : '');
       html += `<button class="${cls.join(' ')}" data-date="${s}" title="${fmtDate(s)}">${d.getDate()}<span class="cal-dots">${dots}</span></button>`;
     }
     $('#calGrid').innerHTML = html;
@@ -221,7 +226,7 @@
     const now = new Date();
     const items = [
       ...state.events.filter((e) => e.date === s).map((e) => ({ kind: 'event', ...e })),
-      ...state.tasks.filter((x) => x.deadline === s).map((x) => ({ kind: 'task', ...x, date: x.deadline })),
+      ...state.tasks.filter((x) => x.deadline === s && shown(x)).map((x) => ({ kind: 'task', ...x, date: x.deadline })),
     ].sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
     if (!items.length) {
       $('#dayList').innerHTML = `<li class="empty">Nothing on ${s === t ? 'today' : 'this day'}. Click the mic and say something like "Meeting at 4pm ${s === t ? 'today' : 'on ' + fmtDate(s)}".</li>`;
@@ -250,10 +255,13 @@
       const age = Math.round((day0(new Date()) - day0(new Date(t.createdAt))) / 86400000);
       if (age >= 1) chips.push(`<span class="chip age" title="Unfinished, carried over from ${fmtDate(ymd(new Date(t.createdAt)))}">↻ ${age}d</span>`);
     }
+    const pl = planOf(t);
+    if (pl && window.PlansUI) chips.push(`<span class="plan-badge" title="Part of the plan ${esc(pl.name)}">${esc(window.PlansUI.badge(t, pl))}</span>`);
+    const next = carry && pl && window.PlansUI && window.PlansUI.hasNextStage(t, pl);
     const acts = carry ? `<div class="acts">
         <button class="mini" data-act="today">→ Today</button>
         <button class="mini" data-act="tomorrow">→ Tomorrow</button>
-        <button class="mini" data-act="nodate">Remove date</button>
+        ${next ? '<button class="mini" data-act="nextstage">→ Next stage</button>' : '<button class="mini" data-act="nodate">Remove date</button>'}
       </div>` : '';
     return `<li class="task ${t.done ? 'done' : ''}" data-id="${t.id}" draggable="${!t.done && !carry}">
       <input type="checkbox" ${t.done ? 'checked' : ''} aria-label="Mark done">
@@ -271,7 +279,7 @@
 
   function renderMatrix() {
     const t = todayStr();
-    const visible = state.tasks.filter((x) => !x.done || (x.doneAt && ymd(new Date(x.doneAt)) === t));
+    const visible = state.tasks.filter((x) => (!x.done || (x.doneAt && ymd(new Date(x.doneAt)) === t)) && shown(x));
     const carry = visible.filter(isCarry).sort(sortTasks);
     $('#carryPanel').hidden = carry.length === 0;
     $('#carryCount').textContent = carry.length;
@@ -298,8 +306,9 @@
     let items = [
       ...state.events.filter((e) => e.date >= t && e.date <= horizon && !(e.date === t && e.time && new Date(`${e.date}T${e.time}:00`) < now))
         .map((e) => ({ kind: 'event', ...e })),
-      ...state.tasks.filter((x) => !x.done && x.deadline && x.deadline >= t && x.deadline <= horizon)
+      ...state.tasks.filter((x) => !x.done && x.deadline && x.deadline >= t && x.deadline <= horizon && shown(x))
         .map((x) => ({ kind: 'task', ...x, date: x.deadline })),
+      ...(window.PlansUI ? window.PlansUI.upcomingItems(t, horizon) : []),
     ];
     if (view.upMode === 'imp') items = items.filter((i) => i.important);
     else items = items.filter((i) => i.kind === 'event' || i.important);
@@ -316,7 +325,7 @@
       return `<li data-kind="${it.kind}" data-id="${it.id}">
         <div class="datebox"><span>${MON[d.getMonth()]}</span><b>${d.getDate()}</b><span>${DOW[d.getDay()]}</span></div>
         <div class="what">${it.important ? '<span style="color:var(--star)">★</span> ' : ''}${esc(it.title)}
-          <small>${it.kind === 'task' ? 'Deadline' : 'Event'}${it.time ? ' · ' + fmtTime(it.time) : ''}</small></div>
+          <small>${it.kind === 'plan' ? esc(it.sub) : it.kind === 'task' ? 'Deadline' : 'Event'}${it.time ? ' · ' + fmtTime(it.time) : ''}</small></div>
         <span class="countdown ${soon ? 'soon' : ''}">${cd}</span>
       </li>`;
     }).join('');
@@ -337,7 +346,13 @@
     return chips.join('');
   }
 
+  // Capture hooks: other modules (e.g. plan quick-add with a leading "+") can claim typed text before it
+  // becomes a normal task or event. preview(text) returns chip HTML or null; add(text, fromVoice) returns true if handled.
+  const captureHooks = [];
   function addFromText(text, fromVoice) {
+    for (const h of captureHooks) {
+      if (h.add && h.add(text, fromVoice)) { $('#textInput').value = ''; $('#preview').innerHTML = ''; return; }
+    }
     const p = parse(text);
     if (!p.title) return;
     let item;
@@ -361,7 +376,11 @@
   }
 
   const input = $('#textInput');
-  input.addEventListener('input', () => { $('#preview').innerHTML = input.value.trim() ? previewHTML(parse(input.value)) : ''; });
+  function capturePreview(text) {
+    for (const h of captureHooks) { const html = h.preview && h.preview(text); if (html != null) return html; }
+    return previewHTML(parse(text));
+  }
+  input.addEventListener('input', () => { $('#preview').innerHTML = input.value.trim() ? capturePreview(input.value) : ''; });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && input.value.trim()) addFromText(input.value, false);
     if (e.key === 'Escape') { input.value = ''; $('#preview').innerHTML = ''; input.blur(); }
@@ -403,7 +422,7 @@
         if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript;
       }
       input.value = (finalText + interim).trim();
-      $('#preview').innerHTML = previewHTML(parse(input.value));
+      $('#preview').innerHTML = capturePreview(input.value);
     };
     rec.onerror = (ev) => {
       const msgs = {
@@ -429,7 +448,7 @@
       const text = (finalText || '').trim();
       if (text) {
         if (state.settings.autoAdd) addFromText(text, true);
-        else { input.value = text; $('#preview').innerHTML = previewHTML(parse(text)); input.focus(); }
+        else { input.value = text; $('#preview').innerHTML = capturePreview(text); input.focus(); }
       }
     };
     try { rec.start(); } catch (e) { hint('Could not start the microphone: ' + esc(e.message)); }
@@ -471,9 +490,12 @@
       t.done = e.target.checked;
       t.doneAt = t.done ? Date.now() : null;
       save();
-      if (t.done) toast(`Done: “${esc(t.title)}”`, [['Undo', () => { t.done = false; t.doneAt = null; save(); }]]);
+      const handled = t.planId && window.PlansUI && window.PlansUI.afterToggle(t);
+      if (t.done && !handled) toast(`Done: “${esc(t.title)}”`, [['Undo', () => { t.done = false; t.doneAt = null; save(); }]]);
     } else if (e.target.closest('.star')) {
       t.important = !t.important; save();
+    } else if (e.target.dataset.act === 'nextstage' && window.PlansUI) {
+      window.PlansUI.moveToNextStage(t);
     } else if (e.target.dataset.act) {
       const a = e.target.dataset.act;
       t.deadline = a === 'today' ? todayStr() : a === 'tomorrow' ? ymd(addDays(new Date(), 1)) : null;
@@ -485,7 +507,8 @@
   document.querySelectorAll('.tasks').forEach((ul) => ul.addEventListener('click', onTaskListClick));
   ['#dayList', '#upList'].forEach((sel) => $(sel).addEventListener('click', (e) => {
     const li = e.target.closest('li[data-id]');
-    if (li) openEdit(li.dataset.kind, li.dataset.id);
+    if (li && li.dataset.kind === 'plan') { if (window.PlansUI) window.PlansUI.focus(li.dataset.id); }
+    else if (li) openEdit(li.dataset.kind, li.dataset.id);
   }));
 
   // Drag a task up/down between rows to change importance
@@ -600,7 +623,7 @@
     try {
       const data = JSON.parse(await f.text());
       if (!Array.isArray(data.tasks) || !Array.isArray(data.events)) throw new Error('not a Voice Planner backup');
-      state = { tasks: data.tasks, events: data.events, settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) } };
+      state = { tasks: data.tasks, events: data.events, plans: data.plans || [], templates: data.templates || [], settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) } };
       save();
       toast(`Imported ${state.tasks.length} tasks and ${state.events.length} events`);
     } catch (err) { toast('Import failed: ' + esc(err.message)); }
@@ -633,11 +656,15 @@
     state = {
       tasks: data.tasks || [],
       events: data.events || [],
+      plans: data.plans || [],
+      templates: data.templates || [],
       settings: { ...DEFAULT_SETTINGS, ...(data.settings || {}) },
     };
-    // Drop completed tasks older than 30 days and events older than 90 days
+    // Drop completed tasks older than 30 days (plan tasks stay while their plan exists: progress needs them)
+    // and events older than 90 days
     const cutoff = Date.now() - 30 * 86400000;
-    state.tasks = state.tasks.filter((t) => !t.done || (t.doneAt || 0) > cutoff);
+    const livePlans = new Set(state.plans.map((p) => p.id));
+    state.tasks = state.tasks.filter((t) => !t.done || (t.doneAt || 0) > cutoff || (t.planId && livePlans.has(t.planId)));
     const evCut = ymd(addDays(new Date(), -90));
     state.events = state.events.filter((e) => e.date >= evCut);
     render();
@@ -655,6 +682,19 @@
     if (!document.querySelector('dialog[open]')) render();
   }, 60000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+
+  // Small interface for plans-ui.js (Plans panel, editor and daily-list integration)
+  window.App = {
+    get state() { return state; },
+    save: () => save(),
+    render: () => render(),
+    toast: (html, actions) => toast(html, actions),
+    todayStr: () => todayStr(),
+    esc, fmtDate, relDay, quadrant, QNAME,
+    openEdit: (kind, id) => openEdit(kind, id),
+    planOf,
+    addCaptureHook: (h) => captureHooks.push(h),
+  };
 
   load().then(() => runSync());
 })();
