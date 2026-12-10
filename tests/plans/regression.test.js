@@ -3,6 +3,10 @@
  * R-L1 (live test, 10 Dec 2026): "Target: in 3 weeks" was rejected because the "31 Feb" overflow
  *       check read "3 wee(ks)" as day 3 of a month. Relative targets must parse; overflow still errors.
  * R-L2: every built-in starter template in plans-ui.js parses with no errors.
+ * R-W1 (tutorial walkthrough): "Start: 1 Dec" written on 10 Dec meant 1 Dec next year, so the target was
+ *       "before the start". A start without a year now means the nearest one (this 1 Dec).
+ * R-W2 (tutorial walkthrough): editing a plan moved a stage that had already started early by a day.
+ *       Stages under way keep their start (opts.starts); their length still follows the text.
  */
 const assert = require('assert');
 const fs = require('fs');
@@ -33,6 +37,24 @@ test('R-L2 built-in starter templates parse without errors', () => {
     const r = Plans.parse(t, TODAY);
     assert.deepEqual(r.errors, [], t.split('\n')[0]);
   }
+});
+
+test('R-W1 a start date earlier this month stays in this year', () => {
+  const r = Plans.parse('Plan: X\nStart: 1 Dec\nTarget: 31 Dec\n# A | 5d\n- a\n# B\n- b', TODAY);
+  assert.deepEqual(r.errors, []);
+  assert.equal(r.plan.start, '2026-12-01');
+  assert.equal(r.plan.stages[0].end, '2026-12-05');
+  assert.equal(Plans.parse('Plan: X\nStart: 15 Jan\n# A | 1w\n- a', TODAY).plan.start, '2027-01-15');
+});
+
+test('R-W2 editing keeps the start of a stage already under way', () => {
+  const text = 'Plan: X\nTarget: 13 Jan\n# DSA | 3w\n- [x] a\n# System design | 2w\n- b\n# Mock | 1w\n- c';
+  const r = Plans.parse(text, TODAY, { start: TODAY, locked: { DSA: { start: TODAY, end: TODAY } }, starts: { 'System design': TODAY } });
+  assert.deepEqual(r.errors, []);
+  const [dsa, sd, mock] = r.plan.stages;
+  assert.deepEqual([dsa.start, dsa.end], [TODAY, TODAY]);
+  assert.deepEqual([sd.start, sd.end], ['2026-12-10', '2026-12-23']);
+  assert.equal(mock.start, '2026-12-24');
 });
 
 console.log(`${passed}/${passed + failed} passed`);
