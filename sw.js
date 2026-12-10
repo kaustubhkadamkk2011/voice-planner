@@ -1,6 +1,6 @@
 // Offline support: serve the app from cache when there is no network; always try the network first for fresh code.
-const CACHE = 'vp-mxgord33';
-const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'parser.js', 'sync.js', 'firebase-config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'vp-00a4033d';
+const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'parser.js', 'sync.js', 'plans.js', 'plans-ui.js', 'plans.css', 'firebase-config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))));

@@ -9,7 +9,7 @@
  */
 (function (root) {
   const cfg = () => root.FIREBASE_CONFIG || {};
-  const configured = () => !!(cfg().apiKey && cfg().projectId && !String(cfg().apiKey).startsWith('PASTE'));
+  const configured = () => !!(cfg().apiKey && cfg().projectId && !/^(PASTE|__)/.test(String(cfg().apiKey)));
 
   // ---- tiny storage adapter: chrome.storage in the extension, localStorage on the web
   const hasChrome = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local;
@@ -112,11 +112,14 @@
   const strip = (it) => { const { updatedAt, ...rest } = it; return rest; };
   const sig = (o) => JSON.stringify(o);
 
+  // Each list is stored as items tagged with a one-letter kind so a single per-item merge covers all of them.
+  const KINDS = [['tasks', 't'], ['events', 'e'], ['plans', 'p'], ['templates', 'm']];
+
   function localToItems(state, base) {
     const now = Date.now();
     const items = {};
     const baseItems = (base && base.items) || {};
-    for (const [kind, k] of [['tasks', 't'], ['events', 'e']]) {
+    for (const [kind, k] of KINDS) {
       for (const it of state[kind] || []) {
         const plain = { ...strip(it), k };
         const changed = baseItems[it.id] !== sig(plain);
@@ -152,12 +155,13 @@
   }
 
   function itemsToState(m) {
-    const tasks = [], events = [];
+    const out = { tasks: [], events: [], plans: [], templates: [] };
+    const byK = Object.fromEntries(KINDS.map(([kind, k]) => [k, kind]));
     for (const it of Object.values(m.items)) {
       const { k, ...rest } = it;
-      (k === 'e' ? events : tasks).push(rest);
+      out[byK[k] || 'tasks'].push(rest);
     }
-    return { tasks, events, settings: m.settings };
+    return { ...out, settings: m.settings };
   }
 
   function makeBase(m) {
