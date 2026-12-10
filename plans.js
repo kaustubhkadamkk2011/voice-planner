@@ -28,7 +28,8 @@
     if (!r.date) return null;
     // reject overflowed dates such as "31 Feb" (JS rolls them into March)
     const dm = s.toLowerCase().match(/(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3})/) || s.toLowerCase().match(/([a-z]{3})[a-z]*\s+(\d{1,2})/);
-    if (dm) {
+    const isMonth = (w) => w && MON.some((mn) => mn.toLowerCase() === w.slice(0, 3));
+    if (dm && isMonth(/\d/.test(dm[1]) ? dm[2] : dm[1])) { // only "15 Jan" / "Jan 15", not "3 weeks"
       const day = Number(/\d/.test(dm[1]) ? dm[1] : dm[2]);
       if (Number(r.date.slice(8)) !== day) return null;
     }

@@ -1,5 +1,5 @@
 // Offline support: serve the app from cache when there is no network; always try the network first for fresh code.
-const CACHE = 'vp-284c6f3a';
+const CACHE = 'vp-bbb40853';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'parser.js', 'sync.js', 'plans.js', 'plans-ui.js', 'plans.css', 'firebase-config.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' }))))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {
