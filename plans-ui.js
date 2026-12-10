@@ -104,6 +104,10 @@
     if (!prog.currentStageName) return '';
     const cs = plan.stages.find((s) => s.id === prog.currentStageId);
     if (cs && cs.start > today() && !cs.startedEarly) return `${esc(cs.name)} starts ${fmtShort(cs.start)}`;
+    if (cs && !prog.tasksLeft) {
+      const next = plan.stages[plan.stages.indexOf(cs) + 1];
+      return `${esc(cs.name)} done${next ? ` · ${esc(next.name)} starts ${fmtShort(next.start)}` : ''}`;
+    }
     return `${esc(prog.currentStageName)}: ${prog.tasksLeft} task${prog.tasksLeft === 1 ? '' : 's'} left · ${prog.daysLeft} day${prog.daysLeft === 1 ? '' : 's'}`;
   }
 
@@ -439,12 +443,13 @@
   PlansUI.editOpts = (plan) => {
     if (!plan) return {};
     const t = today();
-    const locked = {};
+    const locked = {}, starts = {};
     plan.stages.forEach((s) => {
       const list = P.stageTasks(plan, tasks(), s.id);
       if (s.end < t || (list.length && list.every((x) => x.done) && s.start <= t)) locked[s.name] = { start: s.start, end: s.end };
+      else if (s.start <= t || s.startedEarly) starts[s.name] = s.start; // under way: keep its start, length may change
     });
-    return { start: plan.start, locked };
+    return { start: plan.start, locked, starts };
   };
   PlansUI.saveEdit = (plan, r) => {
     if (!plan) return;
@@ -537,7 +542,7 @@
   });
   const SLIP_MSG = {
     push: (o) => `Dates pushed · target now ${fmtShort(o.plan.target)}`,
-    squeeze: (o) => `Later stages squeezed · target stays ${fmtShort(o.plan.target)}`,
+    squeeze: (o) => `Later stages refitted · target stays ${fmtShort(o.plan.target)}`,
     move: () => 'Open tasks moved to the next stage',
     later: (o) => `OK, I’ll remind you ${fmtShort(o.plan.snoozedUntil)}`,
   };
@@ -557,7 +562,7 @@
     if (d === t && hm < plan.checkin.time) d = addDays(d, -7);
     const created = new Date(plan.createdAt || 0);
     const createdDay = `${created.getFullYear()}-${String(created.getMonth() + 1).padStart(2, '0')}-${String(created.getDate()).padStart(2, '0')}`;
-    if (d < createdDay) return null;
+    if (d <= createdDay) return null; // first check-in comes after the day the plan was made
     if (plan.lastCheckin && plan.lastCheckin >= d) return null;
     return d;
   }

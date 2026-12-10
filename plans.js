@@ -117,7 +117,9 @@
           return;
         }
         if (key === 'start') {
-          const d = readDate(val, today);
+          let d = readDate(val, today);
+          // A start is usually recent: "1 Dec" written on 10 Dec means this 1 Dec, not next year's
+          if (d && !/\d{4}/.test(val) && diffDays(today, d) > 180) d = `${Number(d.slice(0, 4)) - 1}${d.slice(4)}`;
           if (!d) errors.push({ line: ln, msg: `Line ${ln}: couldn't read '${val}'.` }); else { plan.start = d; plan.startExplicit = true; }
           return;
         }
@@ -191,6 +193,7 @@
   // ---------- scheduling ----------
   function schedule(plan, today, opts, warnings) {
     const locked = opts.locked || {};
+    const starts = opts.starts || {};
     const stages = plan.stages;
     const isFixed = (s) => locked[s.name] || (s.range && s.range.start);
     const flex = stages.filter((s) => !isFixed(s));
@@ -240,7 +243,11 @@
       if (locked[s.name]) { s.start = locked[s.name].start; s.end = locked[s.name].end; }
       else if (s.range && s.range.start) { s.start = s.range.start; s.end = s.range.end; }
       else if (s.range && !s.range.start) { s.start = cursor; s.end = s.range.end < cursor ? cursor : s.range.end; }
-      else { s.start = cursor; s.end = addDays(cursor, Math.max(1, len.get(s) || 7) - 1); }
+      else {
+        // opts.starts: stages already under way keep their start date when the plan is edited
+        if (starts[s.name]) cursor = starts[s.name];
+        s.start = cursor; s.end = addDays(cursor, Math.max(1, len.get(s) || 7) - 1);
+      }
       cursor = addDays(s.end, 1);
     });
     if (!plan.target) plan.target = stages.length ? stages[stages.length - 1].end : plan.start;
