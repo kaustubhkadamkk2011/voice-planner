@@ -1,0 +1,372 @@
+/* Voice Planner: Plans UI (panel, cards, editor, daily-list integration).
+ * Uses window.Plans (pure logic in plans.js) and window.App (state, save, render, toast from app.js).
+ * Later features plug in through PlansUI.ext so this file stays the single owner of the plans DOM.
+ */
+(function () {
+  const P = window.Plans;
+  if (!P || !window.App) return;
+  const A = window.App;
+  const { addDays, diffDays, spanDays, fmtShort, fmtDate } = P._d;
+  const $ = (s, r = document) => r.querySelector(s);
+  const esc = A.esc;
+  const today = () => A.todayStr();
+  const plans = () => A.state.plans || (A.state.plans = []);
+  const tasks = () => A.state.tasks;
+  const active = () => plans().filter((p) => p.status === 'active' || p.status === 'paused');
+  const byId = (id) => plans().find((p) => p.id === id);
+  const STATUS = { 'on-track': 'On track', ahead: 'Ahead', behind: 'Behind', paused: 'Paused', done: 'Done' };
+
+  // Extension points for later milestones (quick-add, slip handling, check-ins, templates ...)
+  const ext = {
+    extras: [],        // (plan, prog) => html shown under the card head (banners, check-in card)
+    stageButtons: [],  // (plan, stage, prog) => html buttons on a stage row
+    actionButtons: [], // (plan) => html buttons in the card's action row
+    afterToggle: [],   // (task, plan) => true when the hook showed its own toast
+    notices: [],       // () => html shown above the plan list
+  };
+  const actions = {};   // data-act name -> (plan, button) => void
+  const openCards = new Set();
+
+  // ---------- helpers used by app.js ----------
+  const shortName = (s, n = 18) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
+  function badge(t, plan) {
+    const st = plan.stages.find((s) => s.id === t.stageId);
+    return `◆ ${shortName(plan.name)}${st ? ' · ' + shortName(st.name, 14) : ''}`;
+  }
+  function stageIndex(plan, stageId) { return plan.stages.findIndex((s) => s.id === stageId); }
+  function hasNextStage(t, plan) { const i = stageIndex(plan, t.stageId); return i >= 0 && i < plan.stages.length - 1; }
+
+  /** Carried-over plan task → next stage, spread into that stage's remaining days. */
+  function moveToNextStage(t) {
+    const plan = byId(t.planId);
+    if (!plan || !hasNextStage(t, plan)) return;
+    const next = plan.stages[stageIndex(plan, t.stageId) + 1];
+    const prev = { stageId: t.stageId, deadline: t.deadline, order: t.order };
+    t.stageId = next.id;
+    t.order = Math.max(-1, ...P.stageTasks(plan, tasks(), next.id).map((x) => x.order ?? 0)) + 1;
+    t.pinned = null;
+    A.state.tasks = P.respread(plan, tasks(), next.id, today());
+    A.save();
+    A.toast(`Moved “${esc(t.title)}” to ${esc(next.name)}`, [['Undo', () => {
+      const x = tasks().find((y) => y.id === t.id); if (x) Object.assign(x, prev); A.save();
+    }]]);
+  }
+
+  /** Days with a plan marker on the calendar: stage ends and the target of active plans. */
+  function markerDays() {
+    const m = new Map();
+    const add = (d, label) => { if (!m.has(d)) m.set(d, []); m.get(d).push(label); };
+    plans().filter((p) => p.status === 'active').forEach((p) => {
+      p.stages.forEach((s) => add(s.end, `${p.name}: ${s.name} ends`));
+      add(p.target, `${p.name}: target`);
+    });
+    return m;
+  }
+
+  /** Stage ends (and targets) shown in "Upcoming important". */
+  function upcomingItems(from, to) {
+    const out = [];
+    plans().filter((p) => p.status === 'active').forEach((p) => {
+      const pts = tasks();
+      p.stages.forEach((s, i) => {
+        if (s.end < from || s.end > to) return;
+        const left = P.stageTasks(p, pts, s.id).filter((t) => !t.done).length;
+        if (!left && i < p.stages.length - 1) return; // finished stages don't need a reminder
+        const last = i === p.stages.length - 1 && s.end === p.target;
+        out.push({ kind: 'plan', id: p.id, title: last ? `${p.name} target` : `${s.name} ends`, sub: `${p.name}${left ? ` · ${left} left` : ''}`, date: s.end, time: null, important: true });
+      });
+      if (p.target >= from && p.target <= to && !p.stages.some((s) => s.end === p.target)) {
+        out.push({ kind: 'plan', id: p.id, title: `${p.name} target`, sub: p.name, date: p.target, time: null, important: true });
+      }
+    });
+    return out;
+  }
+
+  // ---------- panel ----------
+  function timelineHTML(plan, prog) {
+    const t = today();
+    const first = plan.stages[0] ? plan.stages[0].start : plan.start;
+    const lastEnd = plan.stages.reduce((a, s) => (s.end > a ? s.end : a), plan.target);
+    const span = Math.max(1, spanDays(first, lastEnd));
+    const segs = plan.stages.map((s) => {
+      const cls = s.id === prog.currentStageId ? 'cur' : s.end < t ? 'past' : 'future';
+      const open = P.stageTasks(plan, tasks(), s.id);
+      const done = open.length && open.every((x) => x.done);
+      return `<span class="plan-seg ${cls}${done ? ' done' : ''}" style="flex-grow:${spanDays(s.start, s.end)}" title="${esc(s.name)}: ${fmtShort(s.start)} – ${fmtShort(s.end)}"><em>${esc(s.name)}</em></span>`;
+    }).join('');
+    const pos = Math.min(100, Math.max(0, (diffDays(first, t) + 0.5) / span * 100));
+    return `<div class="plan-timeline" aria-hidden="true">${segs}<i class="plan-today" style="left:${pos.toFixed(2)}%"></i></div>`;
+  }
+
+  function paceText(plan, prog) {
+    if (plan.status === 'paused') return `Paused since ${fmtShort(plan.pausedAt || today())}`;
+    if (prog.status === 'done') return 'All tasks done';
+    if (!prog.currentStageName) return '';
+    const cs = plan.stages.find((s) => s.id === prog.currentStageId);
+    if (cs && cs.start > today() && !cs.startedEarly) return `${esc(cs.name)} starts ${fmtShort(cs.start)}`;
+    return `${esc(prog.currentStageName)}: ${prog.tasksLeft} task${prog.tasksLeft === 1 ? '' : 's'} left · ${prog.daysLeft} day${prog.daysLeft === 1 ? '' : 's'}`;
+  }
+
+  function stageHTML(plan, s, prog) {
+    const list = P.stageTasks(plan, tasks(), s.id);
+    const done = list.filter((t) => t.done).length;
+    const btns = ext.stageButtons.map((f) => f(plan, s, prog) || '').join('');
+    const rows = list.map((t) => `<li class="plan-task${t.done ? ' done' : ''}" data-id="${t.id}">
+        <label><input type="checkbox" ${t.done ? 'checked' : ''} aria-label="Done: ${esc(t.title)}"> <span>${esc(t.title)}</span></label>
+        <small>${t.important ? '★ ' : ''}${t.deadline ? (t.pinned ? '📌 ' : '') + fmtShort(t.deadline) : ''}</small>
+      </li>`).join('') || '<li class="plan-task empty">No tasks</li>';
+    return `<div class="plan-stage${s.id === prog.currentStageId ? ' cur' : ''}" data-stage-id="${s.id}">
+        <div class="ps-head"><b>${esc(s.name)}</b><small>${fmtShort(s.start)} – ${fmtShort(s.end)} · ${done}/${list.length}</small>${btns}</div>
+        <ul>${rows}</ul>
+      </div>`;
+  }
+
+  function cardHTML(plan) {
+    const t = today();
+    const prog = P.progress(plan, tasks(), t);
+    const open = openCards.has(plan.id);
+    const extras = plan.status === 'archived' ? '' : ext.extras.map((f) => f(plan, prog) || '').join('');
+    const acts = ext.actionButtons.map((f) => f(plan, prog) || '').join('');
+    return `<div class="plan-card st-${prog.status} ${plan.status}" data-plan-id="${plan.id}">
+      <div class="plan-head" role="button" tabindex="0" aria-expanded="${open}">
+        <div class="plan-top">
+          <span class="plan-name">${esc(plan.name)}</span>
+          <span class="plan-target">by ${fmtShort(plan.target)}</span>
+          <span class="plan-status">${STATUS[prog.status] || prog.status}</span>
+        </div>
+        ${timelineHTML(plan, prog)}
+        <div class="plan-meta"><span class="plan-progress">${prog.pct}%</span><span class="plan-pace">${paceText(plan, prog)}</span></div>
+      </div>
+      ${extras}
+      <div class="plan-detail"${open ? '' : ' hidden'}>
+        ${plan.stages.map((s) => stageHTML(plan, s, prog)).join('')}
+        ${acts ? `<div class="plan-actions">${acts}</div>` : ''}
+      </div>
+    </div>`;
+  }
+
+  function renderPanel() {
+    const list = $('#plansList');
+    if (!list) return;
+    const act = active();
+    $('#plansNotice').innerHTML = ext.notices.map((f) => f() || '').join('');
+    list.innerHTML = act.length ? act.map(cardHTML).join('')
+      : '<p class="empty plans-empty">No plans yet. Write a long-term goal (interview prep, a course, a side project) in stages and its tasks show up here day by day.</p>';
+    const arch = plans().filter((p) => p.status === 'archived');
+    $('#plansArchivedWrap').hidden = !arch.length;
+    $('#plansArchivedCount').textContent = arch.length || '';
+    $('#plansArchived').innerHTML = arch.map(cardHTML).join('');
+  }
+
+  function renderPlanToday() {
+    const el = $('#planToday');
+    if (!el) return;
+    const t = today();
+    const lines = plans().filter((p) => p.status === 'active').map((p) => {
+      const prog = P.progress(p, tasks(), t);
+      const cs = p.stages.find((s) => s.id === prog.currentStageId);
+      if (!cs || prog.status === 'done') return '';
+      const open = P.stageTasks(p, tasks(), cs.id).filter((x) => !x.done && (cs.start <= t || cs.startedEarly));
+      if (!open.length) return '';
+      const due = open.filter((x) => x.deadline && x.deadline <= t);
+      const pick = due.length ? due : [open.slice().sort((a, b) => (a.deadline || '9').localeCompare(b.deadline || '9'))[0]];
+      const what = pick.slice(0, 2).map((x) => `“${esc(x.title)}”`).join(', ') + (pick.length > 2 ? ` +${pick.length - 2}` : '');
+      const when = due.length ? 'today' : `next, due ${fmtShort(pick[0].deadline)}`;
+      return `<button class="pt-line" data-plan="${p.id}"><b>${esc(p.name)}</b> · ${esc(cs.name)}: ${what} <small>${when}</small></button>`;
+    }).filter(Boolean);
+    el.hidden = !lines.length;
+    el.innerHTML = lines.length ? `<div class="pt-title">Plan today</div>${lines.join('')}` : '';
+  }
+
+  function render() { renderPanel(); renderPlanToday(); }
+
+  function focus(planId) {
+    const plan = byId(planId);
+    if (!plan) return;
+    if (plan.status === 'archived') $('#plansArchivedWrap').open = true;
+    openCards.add(planId);
+    renderPanel();
+    const card = document.querySelector(`.plan-card[data-plan-id="${planId}"]`);
+    if (card) { card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); card.classList.add('flash'); setTimeout(() => card.classList.remove('flash'), 1200); }
+  }
+
+  /** Called after a plan task is ticked anywhere. Returns true if a hook showed its own toast. */
+  function afterToggle(t) {
+    const plan = byId(t.planId);
+    if (!plan) return false;
+    let handled = false;
+    for (const f of ext.afterToggle) handled = f(t, plan) || handled;
+    return handled;
+  }
+
+  function onPanelClick(e) {
+    const card = e.target.closest('.plan-card');
+    if (!card) return;
+    const plan = byId(card.dataset.planId);
+    if (!plan) return;
+    const btn = e.target.closest('button[data-act]');
+    if (btn && actions[btn.dataset.act]) { e.preventDefault(); actions[btn.dataset.act](plan, btn); return; }
+    if (e.target.closest('.plan-head')) {
+      if (openCards.has(plan.id)) openCards.delete(plan.id); else openCards.add(plan.id);
+      renderPanel();
+    }
+  }
+  function onPanelChange(e) {
+    const box = e.target.closest('.plan-task input[type=checkbox]');
+    if (!box) return;
+    const t = tasks().find((x) => x.id === box.closest('.plan-task').dataset.id);
+    if (!t) return;
+    t.done = box.checked;
+    t.doneAt = t.done ? Date.now() : null;
+    A.save();
+    const handled = afterToggle(t);
+    if (t.done && !handled) A.toast(`Done: “${esc(t.title)}”`, [['Undo', () => { t.done = false; t.doneAt = null; A.save(); }]]);
+  }
+
+  // ---------- editor ----------
+  const editor = { mode: 'new', planId: null, baseline: '', fit: null, parsed: null, timer: null, confirmDiscard: false };
+
+  function openEditor({ mode = 'new', planId = null, text = '', title } = {}) {
+    Object.assign(editor, { mode, planId, baseline: text, fit: null, parsed: null, confirmDiscard: false });
+    $('#planDlgTitle').textContent = title || (mode === 'edit' ? 'Edit plan' : 'New plan');
+    $('#planText').value = text;
+    $('#planCancelBtn').textContent = 'Cancel';
+    $('#planDlgMsg').textContent = '';
+    $('#planTemplate').value = '';
+    if (PlansUI.fillTemplates) PlansUI.fillTemplates();
+    $('#planTemplate').closest('.tpl-pick').hidden = mode === 'edit';
+    updatePreview();
+    const dlg = $('#planDlg');
+    if (!dlg.open) dlg.showModal();
+    $('#planText').focus();
+  }
+
+  function parseNow() {
+    const opts = {};
+    if (editor.fit) opts.fit = editor.fit;
+    if (editor.mode === 'edit' && PlansUI.editOpts) Object.assign(opts, PlansUI.editOpts(byId(editor.planId)));
+    return P.parse($('#planText').value, today(), opts);
+  }
+
+  function updatePreview() {
+    const text = $('#planText').value;
+    const out = $('#planPreview');
+    if (!text.trim()) {
+      out.innerHTML = '<p class="muted small">Start typing. The schedule appears here as you write.</p>';
+      $('#planSaveBtn').disabled = true;
+      editor.parsed = null;
+      return;
+    }
+    const r = parseNow();
+    editor.parsed = r;
+    const msgs = [
+      ...r.errors.map((m) => `<div class="pv-msg error" data-line="${m.line}">⚠ ${esc(m.msg)}</div>`),
+      ...r.warnings.map((w) => {
+        let fix = '';
+        if (w.code === 'no-fit' && w.fix) {
+          fix = ` <button type="button" class="mini" data-fix="squeeze"${editor.fit !== 'extend' ? ' aria-pressed="true"' : ''}>Squeeze stages to fit</button>`
+              + ` <button type="button" class="mini" data-fix="extend" data-date="${w.fix.extendTarget}">Move target to ${fmtShort(w.fix.extendTarget)}</button>`;
+        }
+        return `<div class="pv-msg warning" data-line="${w.line}" data-code="${w.code}">${esc(w.msg)}${fix}</div>`;
+      }),
+    ].join('');
+    let body = '';
+    const p = r.plan;
+    if (p && !p.rough) {
+      const n = p.stages.reduce((a, s) => a + s.tasks.length, 0);
+      body = `<div class="pv-sum"><b>${esc(p.name)}</b> · ${fmtShort(p.start)} → ${fmtShort(p.target)} · ${spanDays(p.start, p.target)} days · ${n} task${n === 1 ? '' : 's'}</div>`
+        + p.stages.map((s) => `<div class="pv-stage"><b>${esc(s.name)}</b> <span>${fmtShort(s.start)} – ${fmtShort(s.end)} · ${s.days} day${s.days === 1 ? '' : 's'} · ${s.tasks.length} task${s.tasks.length === 1 ? '' : 's'}</span></div>`).join('');
+    }
+    if (PlansUI.previewExtra) body += PlansUI.previewExtra(r) || '';
+    out.innerHTML = msgs + body;
+    $('#planSaveBtn').disabled = !!r.errors.length || !p || !!p.rough;
+  }
+
+  function onPreviewClick(e) {
+    const b = e.target.closest('button[data-fix]');
+    if (!b) return;
+    if (b.dataset.fix === 'extend') {
+      const d = b.dataset.date;
+      const label = Math.abs(diffDays(today(), d)) < 300 ? fmtShort(d) : fmtDate(d);
+      const ta = $('#planText');
+      if (/^\s*(target|by)\s*:.*$/im.test(ta.value)) ta.value = ta.value.replace(/^(\s*)(target|by)\s*:.*$/im, `$1Target: ${label}`);
+      else ta.value = ta.value.replace(/^(\s*plan\s*:.*)$/im, `$1\nTarget: ${label}`);
+      editor.fit = null;
+    } else editor.fit = 'squeeze';
+    updatePreview();
+  }
+
+  function closeEditor() { const d = $('#planDlg'); if (d.open) d.close(); }
+
+  function onCancel() {
+    const dirty = $('#planText').value.trim() && $('#planText').value !== editor.baseline;
+    if (dirty && !editor.confirmDiscard) {
+      editor.confirmDiscard = true;
+      $('#planDlgMsg').textContent = 'Discard your changes?';
+      $('#planCancelBtn').textContent = 'Discard';
+      return;
+    }
+    closeEditor();
+  }
+
+  function saveNew(r) {
+    const { plan, tasks: newTasks } = P.create(r.plan);
+    plans().push(plan);
+    A.state.tasks.push(...newTasks);
+    openCards.add(plan.id);
+    A.save();
+    closeEditor();
+    const cs = plan.stages[0];
+    const n = cs ? newTasks.filter((t) => t.stageId === cs.id).length : 0;
+    A.toast(`${esc(plan.name)} saved${cs ? ` · ${n} task${n === 1 ? '' : 's'} in ${esc(cs.name)} this stage` : ''}`, [['Undo', () => {
+      A.state.plans = plans().filter((p) => p.id !== plan.id);
+      A.state.tasks = tasks().filter((t) => t.planId !== plan.id);
+      A.save();
+    }]]);
+  }
+
+  function onSave() {
+    updatePreview();
+    const r = editor.parsed;
+    if (!r || r.errors.length || !r.plan || r.plan.rough) return;
+    if (editor.mode === 'edit' && PlansUI.saveEdit) PlansUI.saveEdit(byId(editor.planId), r);
+    else saveNew(r);
+  }
+
+  // ---------- wiring ----------
+  function wire() {
+    $('#newPlanBtn').addEventListener('click', () => openEditor({ mode: 'new' }));
+    $('#plansPanel').addEventListener('click', onPanelClick);
+    $('#plansPanel').addEventListener('change', onPanelChange);
+    $('#plansPanel').addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('plan-head')) { e.preventDefault(); e.target.click(); }
+    });
+    $('#planToday').addEventListener('click', (e) => { const b = e.target.closest('[data-plan]'); if (b) focus(b.dataset.plan); });
+    $('#planText').addEventListener('input', () => {
+      editor.confirmDiscard = false; $('#planCancelBtn').textContent = 'Cancel'; $('#planDlgMsg').textContent = '';
+      clearTimeout(editor.timer); editor.timer = setTimeout(updatePreview, 120);
+    });
+    $('#planText').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSave(); }
+      if (e.key === 'Tab' && !e.shiftKey && !e.altKey) { // indent instead of leaving the box
+        e.preventDefault(); const ta = e.target; const s = ta.selectionStart;
+        ta.setRangeText('  ', s, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input'));
+      }
+    });
+    $('#planPreview').addEventListener('click', onPreviewClick);
+    $('#planCancelBtn').addEventListener('click', onCancel);
+    $('#planSaveBtn').addEventListener('click', onSave);
+    $('#planDlg').addEventListener('cancel', (e) => { // Esc
+      const dirty = $('#planText').value.trim() && $('#planText').value !== editor.baseline;
+      if (dirty && !editor.confirmDiscard) { e.preventDefault(); onCancel(); }
+    });
+  }
+
+  const PlansUI = {
+    ext, actions, render, renderPanel, focus, badge, hasNextStage, moveToNextStage, markerDays, upcomingItems, afterToggle,
+    openEditor, closeEditor, updatePreview, editor, openCards, byId, active, today,
+  };
+  window.PlansUI = PlansUI;
+  wire();
+  A.render();
+})();

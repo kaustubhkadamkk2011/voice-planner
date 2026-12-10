@@ -1,0 +1,95 @@
+/* Voice Planner: Plans panel, cards, editor and daily-list integration (loaded after styles.css) */
+/* Plans */
+.dot.pl { background: #0d9488; border-radius: 1px; transform: rotate(45deg); }
+.cal-day.today .dot.pl { background: var(--accent-ink); }
+.plans-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.plans-head h2 { margin: 0; }
+.plans-empty { margin: 0; font-size: 13px; color: var(--muted); }
+#plansList { display: flex; flex-direction: column; gap: 10px; }
+.plan-card { border: 1px solid var(--line); border-radius: 12px; background: var(--bg); overflow: hidden; transition: box-shadow .3s; }
+.plan-card.flash { box-shadow: 0 0 0 2px var(--accent); }
+.plan-head { padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 7px; }
+.plan-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.plan-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.plan-name { font-weight: 650; min-width: 0; overflow-wrap: anywhere; }
+.plan-target { font-size: 12px; color: var(--muted); }
+.plan-status { margin-left: auto; font-size: 11px; font-weight: 650; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; }
+.st-on-track .plan-status { color: #16a34a; border-color: color-mix(in srgb, #16a34a 40%, transparent); }
+.st-ahead .plan-status { color: var(--q2); border-color: color-mix(in srgb, var(--q2) 40%, transparent); }
+.st-behind .plan-status { color: var(--q1); border-color: color-mix(in srgb, var(--q1) 40%, transparent); }
+.st-paused .plan-status { color: var(--muted); }
+.st-done .plan-status { color: #0d9488; }
+.plan-timeline { position: relative; display: flex; gap: 2px; height: 16px; border-radius: 5px; }
+.plan-seg { flex-basis: 0; min-width: 6px; border-radius: 4px; background: color-mix(in srgb, #0d9488 18%, var(--panel)); overflow: hidden; display: flex; align-items: center; }
+.plan-seg em { font-style: normal; font-size: 10px; padding: 0 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.plan-seg.cur { background: color-mix(in srgb, #0d9488 40%, var(--panel)); }
+.plan-seg.cur em { color: var(--ink); font-weight: 600; }
+.plan-seg.done, .plan-seg.past { background: color-mix(in srgb, #0d9488 65%, var(--panel)); }
+.plan-seg.done em, .plan-seg.past em { color: #fff; }
+.plan-today { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--q1); border-radius: 1px; }
+.plan-meta { display: flex; gap: 10px; align-items: baseline; font-size: 12px; color: var(--muted); }
+.plan-progress { font-weight: 700; color: var(--ink); }
+.plan-pace { min-width: 0; overflow-wrap: anywhere; }
+.plan-card.paused .plan-timeline { opacity: .5; }
+.plan-detail { border-top: 1px solid var(--line); padding: 8px 12px 10px; background: var(--panel); }
+.plan-stage { padding: 6px 0; }
+.plan-stage + .plan-stage { border-top: 1px dashed var(--line); }
+.ps-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.ps-head small { color: var(--muted); }
+.ps-head .mini { margin-left: auto; }
+.plan-stage.cur .ps-head b { color: #0d9488; }
+.plan-stage ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.plan-task { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
+.plan-task label { flex: 1; display: flex; align-items: center; gap: 7px; cursor: pointer; min-width: 0; overflow-wrap: anywhere; }
+.plan-task small { color: var(--muted); white-space: nowrap; }
+.plan-task.done span { text-decoration: line-through; color: var(--muted); }
+.plan-task.empty { color: var(--muted); }
+.plan-actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 8px; margin-top: 4px; border-top: 1px solid var(--line); }
+#plansArchivedWrap { margin-top: 10px; font-size: 13px; }
+#plansArchivedWrap summary { cursor: pointer; color: var(--muted); }
+#plansArchived { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+#plansArchived .plan-card { opacity: .75; }
+.plan-badge {
+  display: inline-flex; align-items: center; font-size: 11px; padding: 0 7px; border-radius: 999px; white-space: nowrap;
+  color: #0d9488; border: 1px solid color-mix(in srgb, #0d9488 40%, transparent); max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+}
+.plan-today-line { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 4px; }
+.pt-title { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; color: #0d9488; }
+.pt-line { text-align: left; background: none; border: none; padding: 2px 0; font-size: 13px; overflow-wrap: anywhere; }
+.pt-line small { color: var(--muted); }
+.pt-line:hover b { text-decoration: underline; }
+
+/* Plan editor */
+#planDlg { width: min(720px, 94vw); }
+.plan-dlg-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.plan-dlg-head h2 { margin: 0; flex: 1; }
+.tpl-pick { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.tpl-pick select { height: 30px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); padding: 0 6px; max-width: 220px; }
+.plan-help { font-size: 12px; margin-bottom: 8px; }
+.plan-help summary { cursor: pointer; color: var(--accent); }
+.plan-help-body p { margin: 6px 0; color: var(--muted); }
+.plan-help code { font: 11.5px ui-monospace, monospace; background: var(--bg); padding: 0 4px; border-radius: 4px; color: var(--ink); }
+#planText {
+  width: 100%; min-height: 240px; resize: vertical; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--ink); font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 2;
+}
+#planText:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.plan-preview { margin: 10px 0; display: flex; flex-direction: column; gap: 5px; font-size: 13px; max-height: 220px; overflow: auto; }
+.pv-sum { color: var(--muted); }
+.pv-sum b { color: var(--ink); }
+.pv-stage { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; padding: 5px 9px; border-radius: 8px; background: var(--bg); }
+.pv-stage span { color: var(--muted); }
+.pv-msg { padding: 6px 9px; border-radius: 8px; font-size: 12.5px; }
+.pv-msg.error { background: var(--q1-bg); color: var(--q1); }
+.pv-msg.warning { background: var(--q3-bg); color: var(--q3); }
+.pv-msg .mini { margin: 4px 4px 0 0; color: var(--ink); }
+.pv-msg .mini[aria-pressed="true"] { border-color: var(--q3); }
+#planDlgMsg { color: var(--q1); }
+@media (max-width: 1180px) and (min-width: 761px) {
+  .right { display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
+}
+@media (max-width: 600px) {
+  #planDlg { width: 100vw; max-width: 100vw; max-height: 100dvh; height: 100dvh; margin: 0; border-radius: 0; }
+  #planText { min-height: 200px; font-size: 14px; }
+  .plan-task input[type="checkbox"] { width: 20px; height: 20px; }
+}
